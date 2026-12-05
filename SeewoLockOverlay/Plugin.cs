@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Security.Principal;
 using Avalonia;
 using Avalonia.Threading;
@@ -39,8 +38,7 @@ public class Plugin : PluginBase
             Overlay = new OverlayService(TimeSpan.FromMilliseconds(50));
             Overlay.Start();
 
-            var burst = new BurstKiller(killed =>
-                Console.WriteLine($"[SeewoLockOverlay] burst triggered, killed {killed} process(es)"));
+            var burst = new BurstKiller(_ => { });
             burst.Start();
         }, DispatcherPriority.Background);
     }

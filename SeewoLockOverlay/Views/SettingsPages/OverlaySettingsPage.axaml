@@ -11,7 +11,8 @@
             <TextBlock TextWrapping="Wrap"
                        Text="检测到希沃管家（SeewoServiceAssistant）的全屏锁屏窗口时，把 ClassIsland 主界面重新提到最上层，并跳过「全屏时隐藏」等隐藏规则。锁屏消失后自动还原。"/>
 
-            <Border Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
+            <Border BorderThickness="1"
+                    BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                     CornerRadius="8"
                     Padding="16">
                 <StackPanel Spacing="8">
