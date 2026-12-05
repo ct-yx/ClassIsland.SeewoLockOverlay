@@ -1,0 +1,9 @@
+# nonk8s
+id: classisland.seewoLockOverlay
+name: 希沃锁屏覆盖
+description: 在希沃管家全屏锁屏期间，把 ClassIsland 主界面保持在最上层。
+entranceAssembly: "SeewoLockOverlay.dll"
+url: https://github.com/ct-yx/ClassIsland.SeewoLockOverlay
+version: 1.0.0.0
+apiVersion: 2.1.0.0
+author: ct-yx

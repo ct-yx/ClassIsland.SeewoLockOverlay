@@ -1,0 +1,6 @@
+bin/
+obj/
+cipx/
+.refs/
+*.user
+.DS_Store

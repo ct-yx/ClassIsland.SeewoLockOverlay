@@ -1,0 +1,26 @@
+<ci:SettingsPageBase x:Class="SeewoLockOverlay.Views.SettingsPages.OverlaySettingsPage"
+      xmlns="https://github.com/avaloniaui"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+      xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+      xmlns:ci="http://classisland.tech/schemas/xaml/core"
+      mc:Ignorable="d">
+    <ScrollViewer>
+        <StackPanel Spacing="12" Margin="0 0 8 0">
+            <TextBlock Text="希沃锁屏覆盖" FontSize="20" FontWeight="SemiBold"/>
+            <TextBlock TextWrapping="Wrap"
+                       Text="检测到希沃管家（SeewoServiceAssistant）的全屏锁屏窗口时，把 ClassIsland 主界面重新提到最上层，并跳过「全屏时隐藏」等隐藏规则。锁屏消失后自动还原。"/>
+
+            <Border Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
+                    CornerRadius="8"
+                    Padding="16">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="运行状态" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="StatusText" TextWrapping="Wrap" Text="正在读取…"/>
+                </StackPanel>
+            </Border>
+
+            <Button x:Name="RefreshButton" Content="刷新状态" Click="RefreshButton_OnClick"/>
+        </StackPanel>
+    </ScrollViewer>
+</ci:SettingsPageBase>

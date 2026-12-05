@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- 目标 ClassIsland 2.1.0.1（当前正式版）：net8.0 + Avalonia 11.3.17 -->
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>SeewoLockOverlay</AssemblyName>
+    <RootNamespace>SeewoLockOverlay</RootNamespace>
+    <!-- 插件由宿主动态加载，必须开启 -->
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <!-- 开启后 dotnet build 会自动产出 cipx/<项目名>.cipx 与 checksums.md -->
+    <CreateCipx>true</CreateCipx>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <ClassIslandPluginSdkVersion>2.1.0</ClassIslandPluginSdkVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 宿主已自带这些程序集，插件不得重复输出，否则会冲突 -->
+    <PackageReference Include="ClassIsland.PluginSdk" Version="$(ClassIslandPluginSdkVersion)">
+      <ExcludeAssets>runtime; native</ExcludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="manifest.yml" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="README.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="icon.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

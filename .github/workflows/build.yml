@@ -1,0 +1,31 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      # CreateCipx 由 ClassIsland.PluginSdk 提供，AfterTargets=Build，
+      # 构建成功后自动在 <项目目录>/cipx/ 下生成 .cipx 与 checksums.md
+      - name: Build plugin
+        run: dotnet build SeewoLockOverlay/SeewoLockOverlay.csproj -c Release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cipx
+          path: |
+            SeewoLockOverlay/cipx/*.cipx
+            SeewoLockOverlay/cipx/checksums.md
+          if-no-files-found: error
