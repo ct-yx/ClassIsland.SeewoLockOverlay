@@ -24,8 +24,12 @@ internal sealed class OverlayGuard
     /// <summary>重新枚举目标窗口的周期。枚举进程比较贵，不能跟压制同频。</summary>
     private const int RescanIntervalMs = 1000;
 
-    /// <summary>幂等重试周期。窗口已隐藏后这一步没有视觉效果。</summary>
-    private const int PumpIntervalMs = 50;
+    /// <summary>
+    /// 幂等重试周期。
+    /// 隐藏模式下窗口已不可见，这一步没有视觉效果；
+    /// 清置顶模式下窗口仍然可见，必须足够快，才能把每秒重刷的窗口期压到感知阈值以下。
+    /// </summary>
+    private const int PumpIntervalMs = 20;
 
     private readonly object _sync = new();
     private readonly HashSet<IntPtr> _tracked = [];
@@ -215,7 +219,7 @@ internal sealed class OverlayGuard
 
             if (_mode == SuppressMode.Untopmost)
             {
-                DropTopmost(hwnd);
+                ClearTopmostFlag(hwnd);
                 continue;
             }
 
@@ -254,9 +258,17 @@ internal sealed class OverlayGuard
     }
 
     /// <summary>
-    /// 置顶的两条通道：先改扩展样式（窗口过程拦不住），再走 z 序接口。
+    /// 只清 WS_EX_TOPMOST，不调用任何 z 序接口。
+    ///
+    /// 这是刻意绕开目标窗口的 WM_WINDOWPOSCHANGING：
+    /// 它的窗口过程会把这个消息里的 hwndInsertAfter 改回 HWND_TOPMOST，
+    /// 所以 SetWindowPos(HWND_NOTOPMOST) 是白做的；
+    /// 而 SetWindowLongPtr 直接改窗口对象的扩展样式，不经过窗口过程。
+    ///
+    /// 清掉之后窗口变成普通窗口，不再参与 topmost 组，
+    /// 主界面只要自己是 topmost 就能稳定盖住它，而它本身仍然可见。
     /// </summary>
-    private void DropTopmost(IntPtr hwnd)
+    private static void ClearTopmostFlag(IntPtr hwnd)
     {
         var exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
         if ((exStyle & NativeMethods.WS_EX_TOPMOST) == 0)
@@ -266,6 +278,14 @@ internal sealed class OverlayGuard
 
         NativeMethods.SetWindowLongPtr(
             hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle & ~NativeMethods.WS_EX_TOPMOST));
+    }
+
+    /// <summary>
+    /// 隐藏模式下顺带清一次置顶，避免隐藏失败的瞬间窗口还压在最上面。
+    /// </summary>
+    private static void DropTopmost(IntPtr hwnd)
+    {
+        ClearTopmostFlag(hwnd);
 
         NativeMethods.SetWindowPos(
             hwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0,

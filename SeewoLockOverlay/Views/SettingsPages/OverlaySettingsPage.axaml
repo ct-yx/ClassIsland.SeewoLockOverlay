@@ -27,10 +27,10 @@
                     Padding="16">
                 <StackPanel Spacing="8">
                     <TextBlock Text="显示策略" FontWeight="SemiBold"/>
-                    <RadioButton x:Name="HideRadio" GroupName="suppressMode"
-                                 Content="优先显示课表（推荐）"/>
                     <RadioButton x:Name="UntopmostRadio" GroupName="suppressMode"
-                                 Content="兼容模式：保留原有窗口层级"/>
+                                 Content="显示课表：原有界面保留，课表浮在其上（推荐）"/>
+                    <RadioButton x:Name="HideRadio" GroupName="suppressMode"
+                                 Content="隐藏界面：课表可见，原有界面不显示"/>
                 </StackPanel>
             </Border>
 

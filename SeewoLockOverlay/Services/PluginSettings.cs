@@ -10,11 +10,10 @@ internal sealed class PluginSettings
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     /// <summary>
-    /// true = 直接隐藏锁屏窗口（默认，实测唯一有效）。
-    /// false = 只把锁屏踢出 topmost 组 —— 会被希沃每秒的 setAlwaysOnTop 和
-    /// windowHookFfi.dll 的窗口子类化改回去，实测无效，保留仅作对照。
+    /// true = 隐藏目标窗口（锁屏视觉消失）。
+    /// false = 只清 WS_EX_TOPMOST（目标窗口保留可见，课表浮在其上）。默认。
     /// </summary>
-    public bool HideLockScreen { get; set; } = true;
+    public bool HideLockScreen { get; set; }
 
     /// <summary>隐藏手势：2 秒内连点主界面 5 次，应急终结希沃锁屏进程。</summary>
     public bool EnableBurstKill { get; set; } = true;
