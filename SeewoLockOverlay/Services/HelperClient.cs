@@ -45,4 +45,9 @@ internal static class HelperClient
     }
 
     public static void Disable() => TrySend("DISABLE", out _);
+
+    /// <summary>
+    /// 应急：让 SYSTEM helper 在若干秒内持续终结希沃锁屏进程。
+    /// </summary>
+    public static bool Kill(int seconds) => TrySend($"KILL {seconds}", out var reply, 1500) && reply.StartsWith("OK");
 }

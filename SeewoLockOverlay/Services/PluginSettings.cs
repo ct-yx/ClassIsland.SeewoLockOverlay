@@ -12,6 +12,9 @@ internal sealed class PluginSettings
     /// <summary>true = 直接隐藏锁屏窗口；false = 只把锁屏踢出 topmost 组（保留背景）。</summary>
     public bool HideLockScreen { get; set; }
 
+    /// <summary>隐藏手势：2 秒内连点主界面 5 次，应急终结希沃锁屏进程。</summary>
+    public bool EnableBurstKill { get; set; } = true;
+
     public static PluginSettings Load(string folder)
     {
         try

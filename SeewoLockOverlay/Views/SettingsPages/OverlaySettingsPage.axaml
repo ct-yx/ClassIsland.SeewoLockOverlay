@@ -39,6 +39,19 @@
                     CornerRadius="8"
                     Padding="16">
                 <StackPanel Spacing="8">
+                    <TextBlock Text="应急开关" FontWeight="SemiBold"/>
+                    <CheckBox x:Name="BurstKillCheckBox"
+                              Content="启用隐藏手势：2 秒内连点主界面 5 次，终结希沃锁屏进程"/>
+                    <TextBlock TextWrapping="Wrap" Opacity="0.7" FontSize="12"
+                               Text="由 SYSTEM helper 执行，会在 30 秒内持续补杀。正常压制生效时用不到它；希沃服务会记录异常，别当常规手段用。"/>
+                </StackPanel>
+            </Border>
+
+            <Border BorderThickness="1"
+                    BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                    CornerRadius="8"
+                    Padding="16">
+                <StackPanel Spacing="8">
                     <TextBlock Text="后台服务（以 SYSTEM 运行）" FontWeight="SemiBold"/>
                     <TextBlock x:Name="HelperText" TextWrapping="Wrap" Text="正在读取…"/>
                     <StackPanel Orientation="Horizontal" Spacing="8">

@@ -82,6 +82,13 @@ internal sealed class OverlayGuard
             case "STATUS":
                 return Status();
 
+            case "KILL":
+            {
+                var seconds = parts.Length > 1 && int.TryParse(parts[1], out var s) ? s : 30;
+                var killed = SeewoKiller.Suppress(seconds);
+                return $"OK KILLED {killed}";
+            }
+
             case "EXIT":
                 Disable();
                 NativeMethods.PostThreadMessage(_loopThreadId, NativeMethods.WM_QUIT, IntPtr.Zero, IntPtr.Zero);
