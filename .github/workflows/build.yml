@@ -29,6 +29,14 @@ jobs:
       - name: Build plugin
         run: dotnet build SeewoLockOverlay/SeewoLockOverlay.csproj -c Release
 
+      - name: Verify native module
+        shell: pwsh
+        run: |
+          Get-ChildItem SeewoLockOverlay/bin/Release/net8.0/helper | Select-Object Name,Length
+          if (-not (Test-Path SeewoLockOverlay/bin/Release/net8.0/helper/SeewoLockOverlay.Injector.dll)) {
+            throw "native module missing"
+          }
+
       - uses: actions/upload-artifact@v4
         with:
           name: cipx
