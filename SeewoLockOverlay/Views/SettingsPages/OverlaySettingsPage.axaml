@@ -9,7 +9,7 @@
         <StackPanel Spacing="12" Margin="0 0 8 0">
             <TextBlock Text="希沃锁屏覆盖" FontSize="20" FontWeight="SemiBold"/>
             <TextBlock TextWrapping="Wrap"
-                       Text="检测到希沃管家（SeewoServiceAssistant）的全屏锁屏窗口时，由 SYSTEM 后台进程把锁屏窗口压下去，ClassIsland 主界面因此稳定显示在锁屏之上，全程不做置顶拉锯。"/>
+                       Text="在希沃管家进入全屏界面时，把 ClassIsland 主界面稳定显示在其之上，保证课表随时可见。"/>
 
             <Border BorderThickness="1"
                     BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
@@ -26,11 +26,11 @@
                     CornerRadius="8"
                     Padding="16">
                 <StackPanel Spacing="8">
-                    <TextBlock Text="压制方式" FontWeight="SemiBold"/>
+                    <TextBlock Text="显示策略" FontWeight="SemiBold"/>
                     <RadioButton x:Name="HideRadio" GroupName="suppressMode"
-                                 Content="隐藏锁屏（推荐）：直接藏掉锁屏窗口"/>
+                                 Content="优先显示课表（推荐）"/>
                     <RadioButton x:Name="UntopmostRadio" GroupName="suppressMode"
-                                 Content="踢出置顶（实测无效）：希沃每秒重新置顶 + 窗口子类化会改回去"/>
+                                 Content="兼容模式：保留原有窗口层级"/>
                 </StackPanel>
             </Border>
 
@@ -43,7 +43,7 @@
                     <CheckBox x:Name="BurstKillCheckBox"
                               Content="启用隐藏手势：2 秒内连点主界面 5 次，终结希沃锁屏进程"/>
                     <TextBlock TextWrapping="Wrap" Opacity="0.7" FontSize="12"
-                               Text="由 SYSTEM helper 执行，会在 30 秒内持续补杀。正常压制生效时用不到它；希沃服务会记录异常，别当常规手段用。"/>
+                               Text="由 SYSTEM 后台进程执行，会在 30 秒内持续生效。仅作应急，正常路径用不到。"/>
                 </StackPanel>
             </Border>
 
