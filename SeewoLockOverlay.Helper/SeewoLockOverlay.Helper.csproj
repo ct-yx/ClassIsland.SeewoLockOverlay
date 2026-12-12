@@ -11,18 +11,13 @@
     <PlatformTarget>x64</PlatformTarget>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!--
-      ClassIsland 是自包含发布，机器上不一定有全局 .NET 8 运行时，
-      所以 helper 自己带运行时，发布成单文件。
+      框架依赖：宿主能跑就说明机器上有 .NET 8 运行时，helper 不必自带，
+      产物从 29MB 降到几百 KB。
     -->
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <SelfContained>true</SelfContained>
+    <SelfContained>false</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
-    <!-- NativeAOT：自带运行时但只编译实际用到的代码，产物从 ~29MB 降到几 MB -->
-    <PublishAot>true</PublishAot>
     <InvariantGlobalization>true</InvariantGlobalization>
-    <StackTraceSupport>false</StackTraceSupport>
-    <UseSystemResourceKeys>true</UseSystemResourceKeys>
   </PropertyGroup>
 
 </Project>
