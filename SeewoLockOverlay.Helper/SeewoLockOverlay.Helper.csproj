@@ -18,11 +18,11 @@
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <!-- NativeAOT：自带运行时但只编译实际用到的代码，产物从 ~29MB 降到几 MB -->
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <StackTraceSupport>false</StackTraceSupport>
+    <UseSystemResourceKeys>true</UseSystemResourceKeys>
   </PropertyGroup>
-
-  <ItemGroup>
-    <!-- 进程启动事件：WMI Win32_ProcessStartTrace -->
-    <PackageReference Include="System.Management" Version="8.0.0" />
-  </ItemGroup>
 
 </Project>

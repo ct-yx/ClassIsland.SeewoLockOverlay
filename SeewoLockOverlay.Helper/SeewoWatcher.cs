@@ -1,16 +1,14 @@
 using System.Diagnostics;
-using System.Management;
 
 namespace SeewoLockOverlay.Helper;
 
 /// <summary>
 /// 保证目标进程在任何时刻都带着原生模块。
 ///
-/// 双通道：
-///   1. WMI 进程创建事件 —— 进程一起来就注入，不等下一轮；
-///   2. 500ms 轮询 —— WMI 不可用或事件丢失时兜底。
-///
-/// 注入过就不再重复，只按 PID 记账；进程退出后账本里那条会在下一轮清掉。
+/// 只用轮询，不依赖 WMI：目标进程启动到真正创建窗口之间有几秒，
+/// 300ms 的轮询间隔足够在窗口出现前完成注入，而开销只有一次
+/// GetProcessesByName（几百微秒），比 WMI 的 COM 开销低得多，
+/// 也让整个 helper 能走 NativeAOT。
 /// </summary>
 internal static class SeewoWatcher
 {
@@ -29,41 +27,8 @@ internal static class SeewoWatcher
         _dllPath = dllPath;
 
         Sweep();
-        StartWmi();
 
-        _poll ??= new Timer(_ => Sweep(), null, 500, 500);
-    }
-
-    private static void StartWmi()
-    {
-        try
-        {
-            var watcher = new ManagementEventWatcher(new WqlEventQuery("SELECT * FROM Win32_ProcessStartTrace"));
-
-            watcher.EventArrived += (_, e) =>
-            {
-                try
-                {
-                    var name = e.NewEvent["ProcessName"] as string;
-                    var processId = Convert.ToInt32(e.NewEvent["ProcessID"]);
-
-                    if (IsTargetName(name))
-                    {
-                        Inject(processId);
-                    }
-                }
-                catch
-                {
-                    // 事件结构异常，交给轮询兜底
-                }
-            };
-
-            watcher.Start();
-        }
-        catch
-        {
-            // WMI 不可用就只靠轮询
-        }
+        _poll ??= new Timer(_ => Sweep(), null, 300, 300);
     }
 
     private static void Sweep()
@@ -123,15 +88,5 @@ internal static class SeewoWatcher
         {
             return false;
         }
-    }
-
-    private static bool IsTargetName(string? name)
-    {
-        if (string.IsNullOrEmpty(name))
-        {
-            return false;
-        }
-
-        return ProcessNames.Any(n => name.Equals(n + ".exe", StringComparison.OrdinalIgnoreCase));
     }
 }
