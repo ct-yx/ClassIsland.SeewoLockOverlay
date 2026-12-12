@@ -165,7 +165,13 @@ internal sealed class OverlayGuard
             }
 
             // 每 RescanIntervalMs / PumpIntervalMs 次重扫一遍目标窗口
-            if (++_pumpTicks >= RescanIntervalMs / PumpIntervalMs)
+            if (_needRescan)
+            {
+                _needRescan = false;
+                LockWindowFinder.InvalidateProcessCache();
+                RefreshTracked(force: true);
+            }
+            else if (++_pumpTicks >= RescanIntervalMs / PumpIntervalMs)
             {
                 _pumpTicks = 0;
                 RefreshTracked(force: true);
@@ -184,12 +190,41 @@ internal sealed class OverlayGuard
 
     private long _lastEventTick;
 
+    private bool _needRescan;
+
     private void OnWinEvent(
         IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
     {
         // idObject == 0 才是窗口本身，其余是光标、菜单等子对象
         if (!_enabled || idObject != 0)
         {
+            return;
+        }
+
+        // 窗口显示事件不节流：目标窗口被销毁重建后，这里是唯一能立刻接管的时机，
+        // 漏一次就是一段可见的空窗。
+        if (eventType == NativeMethods.EVENT_OBJECT_SHOW && hwnd != IntPtr.Zero)
+        {
+            lock (_sync)
+            {
+                if (_tracked.Contains(hwnd))
+                {
+                    Suppress();
+                    return;
+                }
+
+                if (LockWindowFinder.IsTarget(hwnd))
+                {
+                    _tracked.Add(hwnd);
+                    Suppress();
+                }
+                else
+                {
+                    // 尺寸还没设好、或者根本不是目标，交给下一轮兜底扫描复核
+                    _needRescan = true;
+                }
+            }
+
             return;
         }
 
