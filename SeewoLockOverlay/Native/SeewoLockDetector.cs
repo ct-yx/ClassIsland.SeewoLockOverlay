@@ -51,10 +51,9 @@ internal static class SeewoLockDetector
 
     private static bool OnEnumWindow(IntPtr hWnd, IntPtr lParam)
     {
-        if (!NativeMethods.IsWindowVisible(hWnd))
-        {
-            return true;
-        }
+        // 刻意不检查可见性：隐藏模式会把目标窗口藏起来，
+        // 如果这里要求可见，检测就会在"藏起来 → 检测不到 → 退出 → 放出来 → 又检测到"
+        // 之间每秒来回抖。窗口存在即算命中。
 
         // 有 owner 的是弹出层，不是锁屏主体
         if (NativeMethods.GetWindow(hWnd, NativeMethods.GW_OWNER) != IntPtr.Zero)

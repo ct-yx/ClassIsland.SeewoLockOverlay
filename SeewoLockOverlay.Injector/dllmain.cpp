@@ -120,6 +120,46 @@ namespace
 
     bool Has(DWORD flag) { return (Flags() & flag) != 0; }
 
+    /// 只处理铺满整块显示器的顶层窗口。
+    /// 不加这个过滤，目标进程自己的设置页、托盘菜单、通知气泡都会被一起藏掉，
+    /// 从外部看就是"希沃坏了"。
+    bool IsFullscreenTopLevel(HWND hwnd)
+    {
+        if (hwnd == nullptr || !IsWindow(hwnd))
+        {
+            return false;
+        }
+
+        if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) != 0)
+        {
+            return false;
+        }
+
+        if (GetWindow(hwnd, GW_OWNER) != nullptr)
+        {
+            return false;
+        }
+
+        RECT rect;
+        if (!GetWindowRect(hwnd, &rect))
+        {
+            return false;
+        }
+
+        const HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO info = { sizeof(MONITORINFO) };
+        if (!GetMonitorInfoW(monitor, &info))
+        {
+            return false;
+        }
+
+        constexpr int tolerance = 2;
+        return abs(rect.left - info.rcMonitor.left) <= tolerance
+            && abs(rect.top - info.rcMonitor.top) <= tolerance
+            && abs(rect.right - info.rcMonitor.right) <= tolerance
+            && abs(rect.bottom - info.rcMonitor.bottom) <= tolerance;
+    }
+
     LRESULT CALLBACK GuardProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     {
         // 原过程指针存在窗口属性里，读它不需要锁，
@@ -143,7 +183,8 @@ namespace
             }
         }
 
-        if (msg == WM_SHOWWINDOW && wParam != FALSE && Has(kFlagHide) && g_showWindow != nullptr)
+        if (msg == WM_SHOWWINDOW && wParam != FALSE && Has(kFlagHide)
+            && g_showWindow != nullptr && IsFullscreenTopLevel(hwnd))
         {
             g_showWindow(hwnd, SW_HIDE);
         }
@@ -212,7 +253,7 @@ namespace
 
     BOOL WINAPI Hook_ShowWindow(HWND hwnd, int cmd)
     {
-        if (cmd != SW_HIDE && Has(kFlagHide))
+        if (cmd != SW_HIDE && Has(kFlagHide) && IsFullscreenTopLevel(hwnd))
         {
             cmd = SW_HIDE;
         }
@@ -263,7 +304,7 @@ namespace
 
         EnumWindows([](HWND hwnd, LPARAM) -> BOOL
         {
-            if (IsWindowVisible(hwnd))
+            if (IsWindowVisible(hwnd) && IsFullscreenTopLevel(hwnd))
             {
                 g_showWindow(hwnd, SW_HIDE);
             }
