@@ -27,10 +27,10 @@
                     Padding="16">
                 <StackPanel Spacing="8">
                     <TextBlock Text="压制方式" FontWeight="SemiBold"/>
-                    <RadioButton x:Name="UntopmostRadio" GroupName="suppressMode"
-                                 Content="踢出置顶：锁屏仍然显示，只是压不住主界面"/>
                     <RadioButton x:Name="HideRadio" GroupName="suppressMode"
-                                 Content="隐藏锁屏：直接把锁屏窗口藏掉，最彻底"/>
+                                 Content="隐藏锁屏（推荐）：直接藏掉锁屏窗口"/>
+                    <RadioButton x:Name="UntopmostRadio" GroupName="suppressMode"
+                                 Content="踢出置顶（实测无效）：希沃每秒重新置顶 + 窗口子类化会改回去"/>
                 </StackPanel>
             </Border>
 
