@@ -9,7 +9,7 @@ internal static class HelperClient
 {
     internal const string PipeName = "ClassIsland.SeewoLockOverlay";
 
-    public static bool TrySend(string command, out string reply, int timeoutMs = 800)
+    public static bool TrySend(string command, out string reply, int timeoutMs = 300)
     {
         reply = string.Empty;
 

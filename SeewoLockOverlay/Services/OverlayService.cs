@@ -21,7 +21,10 @@ internal sealed class OverlayService : IDisposable
 
     public bool LockScreenPresent { get; private set; }
 
-    public bool HelperConnected { get; private set; }
+    // 后台线程写、UI 线程读，用 volatile 保证可见性
+    private volatile bool _helperConnected;
+
+    public bool HelperConnected => _helperConnected;
 
     public event EventHandler? StateChanged;
 
@@ -72,14 +75,36 @@ internal sealed class OverlayService : IDisposable
                 NativeMethods.RaiseToTopmost(handle);
             }
 
-            // helper 可能是刚被 schtasks 拉起来的，还没就绪就下一轮再试
-            if (!HelperConnected)
-            {
-                HelperConnected = HelperClient.Enable(Plugin.Settings.HideLockScreen);
-            }
+            // helper 可能是刚被 schtasks 拉起来的，还没就绪就下一轮再试。
+            // 探测放到后台：管道连接虽然是同步调用，但没必要占用 UI 线程。
+            ProbeHelper();
         }
 
         StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private volatile bool _helperProbing;
+
+    private void ProbeHelper()
+    {
+        if (_helperConnected || _helperProbing)
+        {
+            return;
+        }
+
+        _helperProbing = true;
+        var hide = Plugin.Settings.HideLockScreen;
+
+        _ = Task.Run(() =>
+        {
+            var ok = HelperClient.Enable(hide);
+            _helperProbing = false;
+
+            if (ok)
+            {
+                _helperConnected = true;
+            }
+        });
     }
 
     private void Enter()
@@ -97,7 +122,7 @@ internal sealed class OverlayService : IDisposable
         MainWindowBridge.AcquireTopmostLock(_lockKey);
         NativeMethods.RaiseToTopmost(handle);
 
-        HelperConnected = HelperClient.Enable(Plugin.Settings.HideLockScreen);
+        ProbeHelper();
 
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -110,6 +135,7 @@ internal sealed class OverlayService : IDisposable
         }
 
         _active = false;
+        _helperConnected = false;
         HelperClient.Disable();
 
         MainWindowBridge.ReleaseTopmostLock(_lockKey);

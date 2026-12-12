@@ -176,7 +176,12 @@ internal static class HelperInstaller
                 return (-1, string.Empty, "提权被拒绝");
             }
 
-            process.WaitForExit(30000);
+            // 超时之后进程还活着，读 ExitCode 会抛异常
+            if (!process.WaitForExit(30000))
+            {
+                return (-1, string.Empty, "提权脚本超时，请检查 UAC 提示是否被忽略");
+            }
+
             return (process.ExitCode, string.Empty, string.Empty);
         }
         catch (Exception ex)

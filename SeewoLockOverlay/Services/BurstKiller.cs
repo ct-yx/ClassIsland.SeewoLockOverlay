@@ -104,7 +104,9 @@ internal sealed class BurstKiller : IDisposable
         }
 
         _lastTriggeredAt = now;
-        HelperClient.Kill(SuppressSeconds);
+
+        // 管道调用放到后台，别卡住 UI 线程
+        _ = Task.Run(() => HelperClient.Kill(SuppressSeconds));
         Triggered?.Invoke(this, EventArgs.Empty);
     }
 
