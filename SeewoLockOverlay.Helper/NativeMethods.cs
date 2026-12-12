@@ -8,8 +8,10 @@ namespace SeewoLockOverlay.Helper;
 internal static class NativeMethods
 {
     public const int GW_OWNER = 4;
+    public const int GWL_STYLE = -16;
     public const int GWL_EXSTYLE = -20;
 
+    public const long WS_VISIBLE = 0x10000000L;
     public const long WS_EX_TOPMOST = 0x00000008L;
 
     public static readonly IntPtr HWND_TOPMOST = new(-1);
@@ -17,7 +19,9 @@ internal static class NativeMethods
 
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
+    public const uint SWP_NOZORDER = 0x0004;
     public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_HIDEWINDOW = 0x0080;
 
     public const uint MONITOR_DEFAULTTONEAREST = 2;
 
@@ -76,6 +80,8 @@ internal static class NativeMethods
 
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
+    public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdc, IntPtr lprc, IntPtr data);
+
     public delegate void WinEventDelegate(
         IntPtr hWinEventHook,
         uint eventType,
@@ -115,6 +121,28 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+
+    /// <summary>
+    /// 取窗口类名。目标窗口都是 Electron 顶层窗口，类名固定为 Chrome_WidgetWin_1。
+    /// </summary>
+    public static string GetClassNameOf(IntPtr hwnd)
+    {
+        var buffer = new System.Text.StringBuilder(256);
+        var length = GetClassNameW(hwnd, buffer, buffer.Capacity);
+        return length > 0 ? buffer.ToString(0, length) : string.Empty;
+    }
 
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);

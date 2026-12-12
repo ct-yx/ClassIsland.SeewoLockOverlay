@@ -2,34 +2,43 @@ namespace SeewoLockOverlay.Helper;
 
 internal enum SuppressMode
 {
-    /// <summary>把锁屏窗口踢出 topmost 组：锁屏还在，只是压不住主界面。</summary>
-    Untopmost = 0,
+    /// <summary>隐藏窗口。实测唯一有效的路径。</summary>
+    Hide = 0,
 
-    /// <summary>直接把锁屏窗口隐藏：最彻底，但锁屏背景也看不到了。</summary>
-    Hide = 1
+    /// <summary>只清掉置顶标志。对方每秒重新置顶并子类化窗口过程，仅作对照。</summary>
+    Untopmost = 1
 }
 
 /// <summary>
 /// 压制逻辑本体。
-/// 关键点：不轮询、不抢置顶，只订阅 z 序事件，在锁屏窗口试图置顶的瞬间把它按下去。
-/// 这样 ClassIsland 主界面全程不需要动，闪烁从根上消失。
+///
+/// 设计要点：
+///   1. 幂等：同一组操作反复执行不产生副作用，隐藏后再调用不会有视觉变化，
+///      所以可以高频重试而不会闪。
+///   2. 多路径：隐藏走三条互不依赖的通道，任何一条被拦截，另外两条仍然生效；
+///      置顶走两条通道。
+///   3. 事件 + 定时双驱动：WinEventHook 负责即时响应，50ms 定时负责兜底重试。
 /// </summary>
 internal sealed class OverlayGuard
 {
-    private const int ScanIntervalMs = 1000;
+    /// <summary>重新枚举目标窗口的周期。枚举进程比较贵，不能跟压制同频。</summary>
+    private const int RescanIntervalMs = 1000;
+
+    /// <summary>幂等重试周期。窗口已隐藏后这一步没有视觉效果。</summary>
+    private const int PumpIntervalMs = 50;
 
     private readonly object _sync = new();
     private readonly HashSet<IntPtr> _tracked = [];
-    private readonly HashSet<IntPtr> _untopmosted = [];
     private readonly HashSet<IntPtr> _hidden = [];
     private readonly ManualResetEventSlim _loopReady = new(false);
 
     private NativeMethods.WinEventDelegate? _callback;
     private IntPtr _hook;
     private uint _loopThreadId;
-    private Timer? _scanTimer;
+    private Timer? _pump;
+    private int _pumpTicks;
     private volatile bool _enabled;
-    private SuppressMode _mode = SuppressMode.Untopmost;
+    private SuppressMode _mode = SuppressMode.Hide;
 
     public void RunMessageLoop()
     {
@@ -110,19 +119,9 @@ internal sealed class OverlayGuard
             Suppress();
         }
 
-        _scanTimer ??= new Timer(_ =>
-        {
-            lock (_sync)
-            {
-                if (!_enabled)
-                {
-                    return;
-                }
-
-                RefreshTracked();
-                Suppress();
-            }
-        }, null, ScanIntervalMs, ScanIntervalMs);
+        _pumpTicks = 0;
+        _pump ??= new Timer(OnPump, null, PumpIntervalMs, PumpIntervalMs);
+        _pump.Change(PumpIntervalMs, PumpIntervalMs);
     }
 
     private void Disable()
@@ -131,36 +130,51 @@ internal sealed class OverlayGuard
         {
             _enabled = false;
 
-            foreach (var hwnd in _untopmosted)
-            {
-                if (NativeMethods.IsWindow(hwnd))
-                {
-                    NativeMethods.SetWindowPos(
-                        hwnd, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
-                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
-                }
-            }
-
+            // 只还原可见性。置顶标志对方每秒会自己加回去，不需要我们插手。
             foreach (var hwnd in _hidden)
             {
-                if (NativeMethods.IsWindow(hwnd))
+                if (!NativeMethods.IsWindow(hwnd))
                 {
-                    NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNOACTIVATE);
+                    continue;
                 }
+
+                var style = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE).ToInt64();
+                NativeMethods.SetWindowLongPtr(
+                    hwnd, NativeMethods.GWL_STYLE, new IntPtr(style | NativeMethods.WS_VISIBLE));
+                NativeMethods.ShowWindow(hwnd, NativeMethods.SW_SHOWNOACTIVATE);
             }
 
-            _untopmosted.Clear();
             _hidden.Clear();
             _tracked.Clear();
         }
 
-        _scanTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        _pump?.Change(Timeout.Infinite, Timeout.Infinite);
+    }
+
+    private void OnPump(object? state)
+    {
+        lock (_sync)
+        {
+            if (!_enabled)
+            {
+                return;
+            }
+
+            // 每 RescanIntervalMs / PumpIntervalMs 次重扫一遍目标窗口
+            if (++_pumpTicks >= RescanIntervalMs / PumpIntervalMs)
+            {
+                _pumpTicks = 0;
+                RefreshTracked();
+            }
+
+            Suppress();
+        }
     }
 
     private void OnWinEvent(
         IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
     {
-        // idObject == 0 才是窗口本身，其余是光标/菜单等子对象
+        // idObject == 0 才是窗口本身，其余是光标、菜单等子对象
         if (!_enabled || idObject != 0)
         {
             return;
@@ -168,7 +182,6 @@ internal sealed class OverlayGuard
 
         lock (_sync)
         {
-            // 只处理我们盯着的窗口，避免全局 z 序变化带来的开销
             if (hwnd != IntPtr.Zero && !_tracked.Contains(hwnd))
             {
                 return;
@@ -180,23 +193,19 @@ internal sealed class OverlayGuard
 
     private void RefreshTracked()
     {
-        var current = LockWindowFinder.FindAll();
-
-        foreach (var hwnd in current)
+        // 可见的窗口一定在候选里
+        foreach (var hwnd in LockWindowFinder.FindAll())
         {
             _tracked.Add(hwnd);
         }
 
-        // 清掉已经销毁的句柄，避免集合无限增长
+        // 已经被我们隐藏的窗口不会再被 FindAll 命中（它要求可见），
+        // 只要句柄还有效就继续留着，否则压制会在下一轮断掉。
         _tracked.RemoveWhere(hwnd => !NativeMethods.IsWindow(hwnd));
-        _untopmosted.RemoveWhere(hwnd => !NativeMethods.IsWindow(hwnd));
-        _hidden.RemoveWhere(hwnd => !NativeMethods.IsWindow(hwnd));
     }
 
     private void Suppress()
     {
-        // 集合由定时器和 Enable 维护，这里只做廉价遍历：
-        // z 序事件每秒能来几十次，绝不能在这里枚举进程。
         foreach (var hwnd in _tracked)
         {
             if (!NativeMethods.IsWindow(hwnd))
@@ -204,31 +213,63 @@ internal sealed class OverlayGuard
                 continue;
             }
 
-            switch (_mode)
+            if (_mode == SuppressMode.Untopmost)
             {
-                case SuppressMode.Hide:
-                    if (NativeMethods.IsWindowVisible(hwnd))
-                    {
-                        NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
-                        _hidden.Add(hwnd);
-                    }
-
-                    break;
-
-                case SuppressMode.Untopmost:
-                default:
-                    if (!NativeMethods.IsTopmost(hwnd))
-                    {
-                        continue;
-                    }
-
-                    NativeMethods.SetWindowPos(
-                        hwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0,
-                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
-                    _untopmosted.Add(hwnd);
-                    break;
+                DropTopmost(hwnd);
+                continue;
             }
+
+            HideWindow(hwnd);
         }
+    }
+
+    /// <summary>
+    /// 隐藏窗口的三条独立通道。任何一条被拦，另外两条仍然把窗口藏住。
+    /// </summary>
+    private void HideWindow(IntPtr hwnd)
+    {
+        // 通道 1：标准隐藏
+        if (NativeMethods.IsWindowVisible(hwnd))
+        {
+            NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
+        }
+
+        // 通道 2：直接清 WS_VISIBLE，不经过 ShowWindow
+        var style = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE).ToInt64();
+        if ((style & NativeMethods.WS_VISIBLE) != 0)
+        {
+            NativeMethods.SetWindowLongPtr(
+                hwnd, NativeMethods.GWL_STYLE, new IntPtr(style & ~NativeMethods.WS_VISIBLE));
+        }
+
+        // 通道 3：SetWindowPos 的隐藏标志，和 ShowWindow 走不同分支
+        NativeMethods.SetWindowPos(
+            hwnd, IntPtr.Zero, 0, 0, 0, 0,
+            NativeMethods.SWP_HIDEWINDOW | NativeMethods.SWP_NOMOVE
+            | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+
+        DropTopmost(hwnd);
+
+        _hidden.Add(hwnd);
+    }
+
+    /// <summary>
+    /// 置顶的两条通道：先改扩展样式（窗口过程拦不住），再走 z 序接口。
+    /// </summary>
+    private void DropTopmost(IntPtr hwnd)
+    {
+        var exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+        if ((exStyle & NativeMethods.WS_EX_TOPMOST) == 0)
+        {
+            return;
+        }
+
+        NativeMethods.SetWindowLongPtr(
+            hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle & ~NativeMethods.WS_EX_TOPMOST));
+
+        NativeMethods.SetWindowPos(
+            hwnd, NativeMethods.HWND_NOTOPMOST, 0, 0, 0, 0,
+            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
     }
 
     private string Status()
@@ -236,7 +277,7 @@ internal sealed class OverlayGuard
         lock (_sync)
         {
             return $"STATUS enabled={(_enabled ? 1 : 0)} mode={_mode} tracked={_tracked.Count} " +
-                   $"untopmosted={_untopmosted.Count} hidden={_hidden.Count}";
+                   $"hidden={_hidden.Count}";
         }
     }
 }

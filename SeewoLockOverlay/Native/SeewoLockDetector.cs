@@ -102,6 +102,10 @@ internal static class SeewoLockDetector
         return pids;
     }
 
+    /// <summary>
+    /// 窗口必须精确铺满它所在的那台显示器。
+    /// 容差 4px：DPI 取整和边框可能带来 1~2px 误差。
+    /// </summary>
     private static bool IsFullscreen(IntPtr hWnd)
     {
         if (!NativeMethods.GetWindowRect(hWnd, out var rect))
@@ -120,8 +124,11 @@ internal static class SeewoLockDetector
             return false;
         }
 
-        // 留 10% 余量：任务栏、边框、DPI 取整都可能让尺寸略小于显示器
-        return rect.Width >= info.rcMonitor.Width * 0.9
-               && rect.Height >= info.rcMonitor.Height * 0.9;
+        const int tolerance = 4;
+
+        return Math.Abs(rect.Left - info.rcMonitor.Left) <= tolerance
+               && Math.Abs(rect.Top - info.rcMonitor.Top) <= tolerance
+               && Math.Abs(rect.Width - info.rcMonitor.Width) <= tolerance
+               && Math.Abs(rect.Height - info.rcMonitor.Height) <= tolerance;
     }
 }
