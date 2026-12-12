@@ -4,29 +4,42 @@ using SeewoLockOverlay.Native;
 namespace SeewoLockOverlay.Services;
 
 /// <summary>
-/// 覆盖模式控制器：检测到希沃全屏锁屏就把主界面钉在最上层，锁屏消失后完整还原。
+/// 覆盖模式控制器。
+/// 主界面只在进入时提一次 topmost；锁屏窗口交给 SYSTEM helper 按事件压制。
+/// 插件侧不再有任何高频 SetWindowPos，闪烁源就此消失。
 /// </summary>
 internal sealed class OverlayService : IDisposable
 {
     private readonly DispatcherTimer _detectTimer;
-    private readonly TopmostKeeper _keeper;
     private readonly object _lockKey = new();
 
     private bool _active;
+    private bool _wasTopmostBefore;
     private bool? _previousMouseFading;
 
     public bool IsActive => _active;
 
-    public event EventHandler<bool>? ActiveChanged;
+    public bool LockScreenPresent { get; private set; }
 
-    public OverlayService(TimeSpan keepInterval)
+    public bool HelperConnected { get; private set; }
+
+    public event EventHandler? StateChanged;
+
+    public OverlayService()
     {
-        _keeper = new TopmostKeeper(keepInterval);
         _detectTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _detectTimer.Tick += (_, _) => Poll();
     }
 
-    public void Start() => _detectTimer.Start();
+    public void Start()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        _detectTimer.Start();
+    }
 
     public void Stop()
     {
@@ -37,34 +50,50 @@ internal sealed class OverlayService : IDisposable
     private void Poll()
     {
         var present = SeewoLockDetector.FindLockWindow() != IntPtr.Zero;
-        if (present == _active)
+        LockScreenPresent = present;
+
+        if (present != _active)
         {
-            return;
+            if (present)
+            {
+                Enter();
+            }
+            else
+            {
+                Exit();
+            }
+        }
+        else if (_active)
+        {
+            // 1Hz 兜底：只在主界面真的掉了 topmost 时才补一次，幂等调用不产生重排
+            var handle = MainWindowBridge.GetHandle();
+            if (!NativeMethods.IsTopmost(handle))
+            {
+                NativeMethods.RaiseToTopmost(handle);
+            }
         }
 
-        if (present)
-        {
-            Enter();
-        }
-        else
-        {
-            Exit();
-        }
+        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void Enter()
     {
         _active = true;
 
+        var handle = MainWindowBridge.GetHandle();
+        _wasTopmostBefore = NativeMethods.IsTopmost(handle);
+
         // 鼠标淡出默认开启，覆盖时必须关掉，否则鼠标一停主界面就淡没
         _previousMouseFading = MainWindowBridge.GetMouseFadingEnabled();
         MainWindowBridge.SetMouseFadingEnabled(false);
 
-        // 这一步同时解决两件事：强制置顶 + 打上 ExplicitShowed，跳过 HideOnFullscreen 等隐藏规则
+        // 打上 ExplicitShowed，跳过 HideOnFullscreen 等隐藏规则
         MainWindowBridge.AcquireTopmostLock(_lockKey);
+        NativeMethods.RaiseToTopmost(handle);
 
-        _keeper.Start();
-        ActiveChanged?.Invoke(this, true);
+        HelperConnected = HelperClient.Enable(Plugin.Settings.HideLockScreen);
+
+        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void Exit()
@@ -75,8 +104,14 @@ internal sealed class OverlayService : IDisposable
         }
 
         _active = false;
-        _keeper.Stop();
+        HelperClient.Disable();
+
         MainWindowBridge.ReleaseTopmostLock(_lockKey);
+
+        if (!_wasTopmostBefore)
+        {
+            NativeMethods.DropTopmost(MainWindowBridge.GetHandle());
+        }
 
         if (_previousMouseFading is { } previous)
         {
@@ -84,12 +119,11 @@ internal sealed class OverlayService : IDisposable
         }
 
         _previousMouseFading = null;
-        ActiveChanged?.Invoke(this, false);
+        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void Dispose()
     {
         Stop();
-        _keeper.Dispose();
     }
 }

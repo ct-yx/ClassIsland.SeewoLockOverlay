@@ -30,4 +30,14 @@
     <None Update="icon.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!--
+    helper 是 net8.0-windows，不能直接 ProjectReference（TFM 不兼容），
+    所以用 MSBuild 任务先编它，它自己会把产物复制到本项目的 bin/.../helper/。
+  -->
+  <Target Name="BuildHelper" BeforeTargets="Build">
+    <MSBuild Projects="$(MSBuildThisFileDirectory)..\SeewoLockOverlay.Helper\SeewoLockOverlay.Helper.csproj"
+             Targets="Build"
+             Properties="Configuration=$(Configuration)" />
+  </Target>
+
 </Project>

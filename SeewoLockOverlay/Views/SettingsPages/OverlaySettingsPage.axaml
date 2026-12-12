@@ -9,7 +9,7 @@
         <StackPanel Spacing="12" Margin="0 0 8 0">
             <TextBlock Text="希沃锁屏覆盖" FontSize="20" FontWeight="SemiBold"/>
             <TextBlock TextWrapping="Wrap"
-                       Text="检测到希沃管家（SeewoServiceAssistant）的全屏锁屏窗口时，把 ClassIsland 主界面重新提到最上层，并跳过「全屏时隐藏」等隐藏规则。锁屏消失后自动还原。"/>
+                       Text="检测到希沃管家（SeewoServiceAssistant）的全屏锁屏窗口时，由 SYSTEM 后台进程把锁屏窗口压下去，ClassIsland 主界面因此稳定显示在锁屏之上，全程不做置顶拉锯。"/>
 
             <Border BorderThickness="1"
                     BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
@@ -18,6 +18,48 @@
                 <StackPanel Spacing="8">
                     <TextBlock Text="运行状态" FontWeight="SemiBold"/>
                     <TextBlock x:Name="StatusText" TextWrapping="Wrap" Text="正在读取…"/>
+                </StackPanel>
+            </Border>
+
+            <Border BorderThickness="1"
+                    BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                    CornerRadius="8"
+                    Padding="16">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="压制方式" FontWeight="SemiBold"/>
+                    <RadioButton x:Name="UntopmostRadio" GroupName="suppressMode"
+                                 Content="踢出置顶：锁屏仍然显示，只是压不住主界面"/>
+                    <RadioButton x:Name="HideRadio" GroupName="suppressMode"
+                                 Content="隐藏锁屏：直接把锁屏窗口藏掉，最彻底"/>
+                </StackPanel>
+            </Border>
+
+            <Border BorderThickness="1"
+                    BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                    CornerRadius="8"
+                    Padding="16">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="后台服务（以 SYSTEM 运行）" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="HelperText" TextWrapping="Wrap" Text="正在读取…"/>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="InstallButton" Content="安装并启动" Click="InstallButton_OnClick"/>
+                        <Button x:Name="StartButton" Content="启动" Click="StartButton_OnClick"/>
+                        <Button x:Name="UninstallButton" Content="卸载" Click="UninstallButton_OnClick"/>
+                    </StackPanel>
+                    <TextBlock TextWrapping="Wrap" Opacity="0.7" FontSize="12"
+                               Text="安装需要管理员权限，会弹一次 UAC。装好后开机自动随登录启动，之后不再需要提权。"/>
+                </StackPanel>
+            </Border>
+
+            <Border BorderThickness="1"
+                    BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
+                    CornerRadius="8"
+                    Padding="16">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="诊断" FontWeight="SemiBold"/>
+                    <TextBox x:Name="DiagnosticsText" IsReadOnly="True" AcceptsReturn="True"
+                             TextWrapping="Wrap" FontFamily="Consolas, Menlo, monospace" FontSize="12"
+                             MaxHeight="260"/>
                 </StackPanel>
             </Border>
 

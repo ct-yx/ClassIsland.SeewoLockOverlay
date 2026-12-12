@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- 独立进程：以 SYSTEM 运行在用户会话里，才能操作希沃锁屏窗口 -->
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>SeewoLockOverlay.Helper</AssemblyName>
+    <RootNamespace>SeewoLockOverlay.Helper</RootNamespace>
+    <PlatformTarget>x64</PlatformTarget>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- 依赖机器上的 .NET 8 运行时（装了 ClassIsland 就有），不打包 -->
+    <SelfContained>false</SelfContained>
+  </PropertyGroup>
+
+  <!-- 构建完把产物丢进插件的输出目录，随 cipx 一起打包 -->
+  <Target Name="CopyHelperToPlugin" AfterTargets="Build">
+    <ItemGroup>
+      <HelperArtifacts Include="$(TargetDir)**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(HelperArtifacts)"
+          DestinationFolder="$(MSBuildThisFileDirectory)..\SeewoLockOverlay\bin\$(Configuration)\net8.0\helper\%(RecursiveDir)"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

@@ -11,6 +11,11 @@ internal static class NativeMethods
 
     public static readonly IntPtr HWND_TOPMOST = new(-1);
 
+    public const int GWL_EXSTYLE = -20;
+    public const long WS_EX_TOPMOST = 0x00000008L;
+
+    public static readonly IntPtr HWND_NOTOPMOST = new(-2);
+
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOACTIVATE = 0x0010;
@@ -98,9 +103,18 @@ internal static class NativeMethods
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr GetModuleHandle(string? lpModuleName);
 
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+
     /// <summary>
-    /// 把自己的窗口提到 topmost 组最前面。这是压制希沃每秒置顶的全部手段。
+    /// 只在我们确实不在 topmost 组时才提一次，避免每次 SetWindowPos 都触发重排重绘。
     /// </summary>
+    public static bool IsTopmost(IntPtr hwnd)
+    {
+        return hwnd != IntPtr.Zero
+               && (GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
+    }
+
     public static void RaiseToTopmost(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero)
@@ -109,5 +123,15 @@ internal static class NativeMethods
         }
 
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+    }
+
+    public static void DropTopmost(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
     }
 }

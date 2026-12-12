@@ -20,13 +20,21 @@ public class Plugin : PluginBase
 {
     internal static OverlayService? Overlay { get; private set; }
 
+    internal static PluginSettings Settings { get; private set; } = new();
+
+    internal static string ConfigFolder { get; private set; } = ".";
+
     public override void Initialize(HostBuilderContext context, IServiceCollection services)
     {
         services.AddSettingsPage<OverlaySettingsPage>();
 
+        ConfigFolder = string.IsNullOrEmpty(PluginConfigFolder) ? "." : PluginConfigFolder;
+        Settings = PluginSettings.Load(ConfigFolder);
+
         if (Application.Current is AppBase app)
         {
             app.AppStarted += OnAppStarted;
+            app.AppStopping += OnAppStopping;
         }
     }
 
@@ -35,13 +43,17 @@ public class Plugin : PluginBase
         // AppStarted 触发时主界面还不一定建好，等一轮消息循环
         Dispatcher.UIThread.Post(() =>
         {
-            Overlay = new OverlayService(TimeSpan.FromMilliseconds(50));
+            Overlay = new OverlayService();
             Overlay.Start();
-
-            var burst = new BurstKiller(_ => { });
-            burst.Start();
         }, DispatcherPriority.Background);
     }
+
+    private static void OnAppStopping(object? sender, EventArgs e)
+    {
+        Overlay?.Stop();
+    }
+
+    internal static void SaveSettings() => Settings.Save(ConfigFolder);
 
     internal static bool IsRunningAsAdmin()
     {

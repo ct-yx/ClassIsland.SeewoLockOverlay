@@ -4,23 +4,62 @@ using Avalonia.Threading;
 using ClassIsland.Core.Abstractions.Controls;
 using ClassIsland.Core.Attributes;
 using SeewoLockOverlay.Native;
+using SeewoLockOverlay.Services;
 
 namespace SeewoLockOverlay.Views.SettingsPages;
 
 [SettingsPageInfo("classisland.seewoLockOverlay", "希沃锁屏覆盖")]
 public partial class OverlaySettingsPage : SettingsPageBase
 {
+    private readonly DispatcherTimer _timer;
+
     public OverlaySettingsPage()
     {
         InitializeComponent();
-        Refresh();
+
+        // 先落值再挂事件，避免初始化时把默认值写回配置
+        UntopmostRadio.IsChecked = !Plugin.Settings.HideLockScreen;
+        HideRadio.IsChecked = Plugin.Settings.HideLockScreen;
+        UntopmostRadio.Checked += OnModeChanged;
+        HideRadio.Checked += OnModeChanged;
+
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _timer.Tick += (_, _) => RefreshStatus();
+        _timer.Start();
+
+        RefreshStatus();
+        RefreshDiagnostics();
+
+        DetachedFromVisualTree += (_, _) => _timer.Stop();
     }
 
-    private void RefreshButton_OnClick(object? sender, RoutedEventArgs e) => Refresh();
-
-    private void Refresh()
+    private void OnModeChanged(object? sender, RoutedEventArgs e)
     {
-        if (StatusText == null)
+        var hide = HideRadio.IsChecked == true;
+        if (Plugin.Settings.HideLockScreen == hide)
+        {
+            return;
+        }
+
+        Plugin.Settings.HideLockScreen = hide;
+        Plugin.SaveSettings();
+
+        // 正在覆盖时立刻切换，不用等下一轮锁屏
+        if (Plugin.Overlay is { IsActive: true })
+        {
+            HelperClient.Enable(hide);
+        }
+    }
+
+    private void RefreshButton_OnClick(object? sender, RoutedEventArgs e)
+    {
+        RefreshStatus();
+        RefreshDiagnostics();
+    }
+
+    private void RefreshStatus()
+    {
+        if (StatusText is null)
         {
             return;
         }
@@ -31,13 +70,80 @@ public partial class OverlaySettingsPage : SettingsPageBase
             return;
         }
 
+        var overlay = Plugin.Overlay;
         var lockWindow = SeewoLockDetector.FindLockWindow();
-        var active = Plugin.Overlay?.IsActive ?? false;
-        var admin = Plugin.IsRunningAsAdmin() ? "是" : "否";
+        var handle = MainWindowBridge.GetHandle();
 
         StatusText.Text = string.Join(Environment.NewLine,
-            $"希沃锁屏窗口：{(lockWindow != IntPtr.Zero ? "已检测到" : "未检测到")}",
-            $"覆盖模式：{(active ? "运行中" : "未激活")}",
-            $"管理员权限：{admin}");
+            $"希沃锁屏窗口：{(lockWindow != IntPtr.Zero ? $"已检测到 (0x{lockWindow.ToInt64():X})" : "未检测到")}",
+            $"覆盖模式：{(overlay?.IsActive == true ? "运行中" : "未激活")}",
+            $"主界面置顶：{(NativeMethods.IsTopmost(handle) ? "是" : "否")}",
+            $"helper 连接：{(overlay?.HelperConnected == true ? "已连接" : "未连接")}");
+    }
+
+    private void RefreshDiagnostics()
+    {
+        if (DiagnosticsText is null)
+        {
+            return;
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            DiagnosticsText.Text = "非 Windows 平台，无诊断数据。";
+            return;
+        }
+
+        var lockWindow = SeewoLockDetector.FindLockWindow();
+
+        DiagnosticsText.Text = string.Join(Environment.NewLine,
+            $"进程架构   : {(Environment.Is64BitProcess ? "x64" : "x86")}",
+            $"当前权限   : {(Plugin.IsRunningAsAdmin() ? "管理员" : "标准用户")}",
+            $"helper 源  : {HelperInstaller.SourceExePath} [{(File.Exists(HelperInstaller.SourceExePath) ? "有" : "缺")}]",
+            $"helper 安装: {HelperInstaller.InstalledExePath} [{(HelperInstaller.IsHelperPresent ? "有" : "缺")}]",
+            $"计划任务   : {(HelperInstaller.IsTaskRegistered() ? "已注册" : "未注册")}",
+            $"helper 在线: {(HelperClient.IsAlive() ? "是" : "否")}",
+            $"锁屏窗口   : {(lockWindow != IntPtr.Zero ? $"0x{lockWindow.ToInt64():X}" : "无")}");
+    }
+
+    private async void InstallButton_OnClick(object? sender, RoutedEventArgs e)
+    {
+        if (HelperText is null)
+        {
+            return;
+        }
+
+        HelperText.Text = "正在安装，请在 UAC 弹窗里确认…";
+
+        var (ok, message) = await Task.Run(HelperInstaller.Install);
+        HelperText.Text = message;
+        RefreshStatus();
+        RefreshDiagnostics();
+    }
+
+    private async void StartButton_OnClick(object? sender, RoutedEventArgs e)
+    {
+        if (HelperText is null)
+        {
+            return;
+        }
+
+        var (_, message) = await Task.Run(HelperInstaller.StartTask);
+        HelperText.Text = message;
+        RefreshDiagnostics();
+    }
+
+    private async void UninstallButton_OnClick(object? sender, RoutedEventArgs e)
+    {
+        if (HelperText is null)
+        {
+            return;
+        }
+
+        HelperText.Text = "正在卸载…";
+
+        var (_, message) = await Task.Run(HelperInstaller.Uninstall);
+        HelperText.Text = message;
+        RefreshDiagnostics();
     }
 }

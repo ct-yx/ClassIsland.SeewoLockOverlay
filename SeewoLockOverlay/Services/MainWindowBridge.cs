@@ -104,7 +104,7 @@ internal static class MainWindowBridge
         }
         catch
         {
-            // 宿主版本变了就放弃这一步，TopmostKeeper 仍在工作
+            // 宿主版本变了就放弃这一步，只是少了 ExplicitShowed 标记
         }
     }
 }
