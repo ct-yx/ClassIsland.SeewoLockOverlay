@@ -71,6 +71,12 @@ internal sealed class OverlayService : IDisposable
             {
                 NativeMethods.RaiseToTopmost(handle);
             }
+
+            // helper 可能是刚被 schtasks 拉起来的，还没就绪就下一轮再试
+            if (!HelperConnected)
+            {
+                HelperConnected = HelperClient.Enable(Plugin.Settings.HideLockScreen);
+            }
         }
 
         StateChanged?.Invoke(this, EventArgs.Empty);

@@ -78,11 +78,10 @@ public partial class OverlaySettingsPage : SettingsPageBase
         }
 
         var overlay = Plugin.Overlay;
-        var lockWindow = SeewoLockDetector.FindLockWindow();
         var handle = MainWindowBridge.GetHandle();
 
         StatusText.Text = string.Join(Environment.NewLine,
-            $"希沃锁屏窗口：{(lockWindow != IntPtr.Zero ? $"已检测到 (0x{lockWindow.ToInt64():X})" : "未检测到")}",
+            $"希沃锁屏窗口：{(overlay?.LockScreenPresent == true ? "已检测到" : "未检测到")}",
             $"覆盖模式：{(overlay?.IsActive == true ? "运行中" : "未激活")}",
             $"主界面置顶：{(NativeMethods.IsTopmost(handle) ? "是" : "否")}",
             $"helper 连接：{(overlay?.HelperConnected == true ? "已连接" : "未连接")}");
