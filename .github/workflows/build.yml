@@ -52,3 +52,10 @@ jobs:
           files: SeewoLockOverlay/cipx/*.cipx
           prerelease: true
           generate_release_notes: true
+          body: |
+            > **免责声明**
+            >
+            > 本项目仅供学习与技术交流使用，目的是研究 Windows 窗口层级、进程间通信与原生代码注入等桌面开发技术。
+            > 请勿用于违反所在学校、单位规章制度或当地法律法规的用途。
+            > 使用产生的一切后果由使用者自行承担，作者不承担任何责任。
+            > 如果你不是出于学习目的使用，请立即停止并删除所有相关文件。

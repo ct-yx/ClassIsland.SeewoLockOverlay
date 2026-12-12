@@ -77,6 +77,9 @@
             </Border>
 
             <Button x:Name="RefreshButton" Content="刷新状态" Click="RefreshButton_OnClick"/>
+
+            <TextBlock TextWrapping="Wrap" Opacity="0.55" FontSize="11" Margin="0,8,0,0"
+                       Text="本插件仅供学习与技术交流使用。请勿用于违反所在学校、单位规章制度或当地法律法规的用途，使用产生的一切后果由使用者自行承担。"/>
         </StackPanel>
     </ScrollViewer>
 </ci:SettingsPageBase>
