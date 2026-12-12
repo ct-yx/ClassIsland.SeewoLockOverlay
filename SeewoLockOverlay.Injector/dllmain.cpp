@@ -34,6 +34,24 @@ namespace
     std::mutex g_mutex;
     std::unordered_map<HWND, WNDPROC> g_origProcs;
 
+    // 隐藏模式开关：helper 在目标会话里创建/重置这个事件，
+    // 注入模块只负责读。进程被 guard 重新拉起时，事件还在，
+    // 新进程注入后立刻沿用同一状态，不需要外部再下发一次。
+    constexpr wchar_t kHideEventName[] = L"Local\\ClassIslandSeewoHide";
+
+    bool IsHideMode()
+    {
+        const HANDLE handle = OpenEventW(SYNCHRONIZE, FALSE, kHideEventName);
+        if (handle == nullptr)
+        {
+            return false;
+        }
+
+        const bool signaled = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+        CloseHandle(handle);
+        return signaled;
+    }
+
     void Log(const char* text)
     {
         wchar_t path[MAX_PATH];
@@ -84,6 +102,13 @@ namespace
             {
                 pos->hwndInsertAfter = HWND_NOTOPMOST;
             }
+        }
+
+        // 隐藏模式：不管谁把窗口 show 出来，这里都按回去。
+        // 走窗口消息而不是外部轮询，所以 guard 把进程重新拉起来也照样生效。
+        if (IsHideMode() && IsWindowVisible(hwnd))
+        {
+            ShowWindow(hwnd, SW_HIDE);
         }
 
         if (msg == WM_NCDESTROY)
@@ -156,11 +181,20 @@ namespace
     DWORD WINAPI InitThread(LPVOID)
     {
         // 已经存在的顶层窗口也补上，覆盖注入前就创建好的那些
-        EnumWindows([](HWND hwnd, LPARAM) -> BOOL
+        const bool hideMode = IsHideMode();
+
+        EnumWindows([](HWND hwnd, LPARAM param) -> BOOL
         {
             Attach(hwnd);
+
+            // 注入发生在窗口创建之后时，这里补一刀
+            if (*reinterpret_cast<const bool*>(param) && IsWindowVisible(hwnd))
+            {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+
             return TRUE;
-        }, 0);
+        }, reinterpret_cast<LPARAM>(&hideMode));
 
         if (MH_Initialize() != MH_OK)
         {

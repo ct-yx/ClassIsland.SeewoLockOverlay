@@ -36,6 +36,14 @@ internal sealed class OverlayGuard
     private readonly HashSet<IntPtr> _hidden = [];
     private readonly ManualResetEventSlim _loopReady = new(false);
 
+    /// <summary>
+    /// 隐藏模式开关。注入模块通过 OpenEvent 读它，
+    /// 目标进程被重新拉起时不需要重新下发，新进程一注入就沿用当前状态。
+    /// </summary>
+    private const string HideEventName = @"Local\ClassIslandSeewoHide";
+
+    private EventWaitHandle? _hideEvent;
+
     private NativeMethods.WinEventDelegate? _callback;
     private IntPtr _hook;
     private uint _loopThreadId;
@@ -88,6 +96,21 @@ internal sealed class OverlayGuard
                 Enable();
                 return "OK ENABLED";
 
+            case "MODE":
+                // 运行中切换策略，不用重连
+                if (parts.Length > 1 && Enum.TryParse<SuppressMode>(parts[1], true, out var next))
+                {
+                    lock (_sync)
+                    {
+                        _mode = next;
+                        ApplyHideSwitch();
+                    }
+
+                    return "OK MODE";
+                }
+
+                return "ERR MODE";
+
             case "DISABLE":
                 Disable();
                 return "OK DISABLED";
@@ -119,6 +142,7 @@ internal sealed class OverlayGuard
         lock (_sync)
         {
             _enabled = true;
+            ApplyHideSwitch();
             RefreshTracked();
             Suppress();
         }
@@ -128,11 +152,27 @@ internal sealed class OverlayGuard
         _pump.Change(PumpIntervalMs, PumpIntervalMs);
     }
 
+    /// <summary>
+    /// 把隐藏开关同步给注入模块。事件存在即隐藏模式。
+    /// </summary>
+    private void ApplyHideSwitch()
+    {
+        if (_mode != SuppressMode.Hide)
+        {
+            _hideEvent?.Reset();
+            return;
+        }
+
+        _hideEvent ??= new EventWaitHandle(false, EventResetMode.ManualReset, HideEventName);
+        _hideEvent.Set();
+    }
+
     private void Disable()
     {
         lock (_sync)
         {
             _enabled = false;
+            _hideEvent?.Reset();
 
             // 只还原可见性。置顶标志对方每秒会自己加回去，不需要我们插手。
             foreach (var hwnd in _hidden)
