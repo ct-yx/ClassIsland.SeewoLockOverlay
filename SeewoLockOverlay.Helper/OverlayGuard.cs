@@ -21,8 +21,8 @@ internal enum SuppressMode
 /// </summary>
 internal sealed class OverlayGuard
 {
-    /// <summary>重新枚举目标窗口的周期。枚举进程比较贵，不能跟压制同频。</summary>
-    private const int RescanIntervalMs = 1000;
+    /// <summary>强制重扫周期。枚举进程比较贵，只在兜底时做。</summary>
+    private const int RescanIntervalMs = 5000;
 
     /// <summary>
     /// 幂等重试周期。
@@ -168,12 +168,21 @@ internal sealed class OverlayGuard
             if (++_pumpTicks >= RescanIntervalMs / PumpIntervalMs)
             {
                 _pumpTicks = 0;
-                RefreshTracked();
+                RefreshTracked(force: true);
             }
 
             Suppress();
         }
     }
+
+    /// <summary>
+    /// EVENT_OBJECT_REORDER 是系统里最吵的事件之一，任何窗口移动都会触发。
+    /// 这里做 10ms 节流：目标窗口每秒才重刷一次，10ms 的响应延迟远低于感知阈值，
+    /// 但能把回调频率从每秒数百次压到 100 次以内。
+    /// </summary>
+    private const int EventThrottleMs = 10;
+
+    private long _lastEventTick;
 
     private void OnWinEvent(
         IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
@@ -183,6 +192,14 @@ internal sealed class OverlayGuard
         {
             return;
         }
+
+        var now = Environment.TickCount64;
+        if (now - _lastEventTick < EventThrottleMs)
+        {
+            return;
+        }
+
+        _lastEventTick = now;
 
         lock (_sync)
         {
@@ -195,17 +212,26 @@ internal sealed class OverlayGuard
         }
     }
 
-    private void RefreshTracked()
+    /// <summary>
+    /// 重新确定要处理哪些窗口。
+    ///
+    /// 开销控制：FindAll 要枚举进程和全部顶层窗口，是这里最贵的一步。
+    /// 只要手上还有有效句柄就不重扫，靠 RescanIdleTicks 做低频兜底，
+    /// 避免锁屏整段时间里每秒都去枚举进程。
+    /// </summary>
+    private void RefreshTracked(bool force = false)
     {
-        // 可见的窗口一定在候选里
+        _tracked.RemoveWhere(hwnd => !NativeMethods.IsWindow(hwnd));
+
+        if (!force && _tracked.Count > 0)
+        {
+            return;
+        }
+
         foreach (var hwnd in LockWindowFinder.FindAll())
         {
             _tracked.Add(hwnd);
         }
-
-        // 已经被我们隐藏的窗口不会再被 FindAll 命中（它要求可见），
-        // 只要句柄还有效就继续留着，否则压制会在下一轮断掉。
-        _tracked.RemoveWhere(hwnd => !NativeMethods.IsWindow(hwnd));
     }
 
     private void Suppress()
@@ -232,27 +258,39 @@ internal sealed class OverlayGuard
     /// </summary>
     private void HideWindow(IntPtr hwnd)
     {
-        // 通道 1：标准隐藏
-        if (NativeMethods.IsWindowVisible(hwnd))
+        var style = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE).ToInt64();
+        var exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+
+        var visible = (style & NativeMethods.WS_VISIBLE) != 0;
+        var topmost = (exStyle & NativeMethods.WS_EX_TOPMOST) != 0;
+
+        // 已经藏干净了就只补一次置顶检查，避免 50Hz 反复做无谓的系统调用
+        if (!visible && !topmost)
         {
-            NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
+            _hidden.Add(hwnd);
+            return;
         }
 
-        // 通道 2：直接清 WS_VISIBLE，不经过 ShowWindow
-        var style = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE).ToInt64();
-        if ((style & NativeMethods.WS_VISIBLE) != 0)
+        if (visible)
         {
+            // 通道 1：标准隐藏
+            NativeMethods.ShowWindow(hwnd, NativeMethods.SW_HIDE);
+
+            // 通道 2：直接清 WS_VISIBLE，不经过 ShowWindow
             NativeMethods.SetWindowLongPtr(
                 hwnd, NativeMethods.GWL_STYLE, new IntPtr(style & ~NativeMethods.WS_VISIBLE));
+
+            // 通道 3：SetWindowPos 的隐藏标志，和 ShowWindow 走不同分支
+            NativeMethods.SetWindowPos(
+                hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                NativeMethods.SWP_HIDEWINDOW | NativeMethods.SWP_NOMOVE
+                | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
         }
 
-        // 通道 3：SetWindowPos 的隐藏标志，和 ShowWindow 走不同分支
-        NativeMethods.SetWindowPos(
-            hwnd, IntPtr.Zero, 0, 0, 0, 0,
-            NativeMethods.SWP_HIDEWINDOW | NativeMethods.SWP_NOMOVE
-            | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
-
-        DropTopmost(hwnd);
+        if (topmost)
+        {
+            DropTopmost(hwnd);
+        }
 
         _hidden.Add(hwnd);
     }
