@@ -10,18 +10,14 @@
     <RootNamespace>SeewoLockOverlay.Helper</RootNamespace>
     <PlatformTarget>x64</PlatformTarget>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <!-- 依赖机器上的 .NET 8 运行时（装了 ClassIsland 就有），不打包 -->
-    <SelfContained>false</SelfContained>
+    <!--
+      ClassIsland 是自包含发布，机器上不一定有全局 .NET 8 运行时，
+      所以 helper 自己带运行时，发布成单文件。
+    -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
-
-  <!-- 构建完把产物丢进插件的输出目录，随 cipx 一起打包 -->
-  <Target Name="CopyHelperToPlugin" AfterTargets="Build">
-    <ItemGroup>
-      <HelperArtifacts Include="$(TargetDir)**\*" />
-    </ItemGroup>
-    <Copy SourceFiles="@(HelperArtifacts)"
-          DestinationFolder="$(MSBuildThisFileDirectory)..\SeewoLockOverlay\bin\$(Configuration)\net8.0\helper\%(RecursiveDir)"
-          SkipUnchangedFiles="true" />
-  </Target>
 
 </Project>

@@ -31,13 +31,13 @@
   </ItemGroup>
 
   <!--
-    helper 是 net8.0-windows，不能直接 ProjectReference（TFM 不兼容），
-    所以用 MSBuild 任务先编它，它自己会把产物复制到本项目的 bin/.../helper/。
+    helper 是 net8.0-windows 且自包含，不能直接 ProjectReference（TFM 不兼容）。
+    这里 publish 到本项目的 bin/.../helper/，随 cipx 一起打包。
   -->
   <Target Name="BuildHelper" BeforeTargets="Build">
     <MSBuild Projects="$(MSBuildThisFileDirectory)..\SeewoLockOverlay.Helper\SeewoLockOverlay.Helper.csproj"
-             Targets="Restore;Build"
-             Properties="Configuration=$(Configuration)" />
+             Targets="Restore;Publish"
+             Properties="Configuration=$(Configuration);RuntimeIdentifier=win-x64;SelfContained=true;PublishSingleFile=true;EnableCompressionInSingleFile=true;PublishDir=$(MSBuildThisFileDirectory)bin\$(Configuration)\net8.0\helper\" />
   </Target>
 
 </Project>

@@ -21,8 +21,19 @@ internal static class HelperInstaller
 
     public static string InstalledExePath => Path.Combine(InstallDirectory, HelperExeName);
 
-    public static string SourceExePath =>
-        Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? ".", "helper", HelperExeName);
+    public static string SourceExePath
+    {
+        get
+        {
+            var pluginDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+            var candidate = Path.Combine(pluginDir ?? ".", "helper", HelperExeName);
+
+            // 某些加载方式下 Assembly.Location 为空，退回宿主目录
+            return File.Exists(candidate)
+                ? candidate
+                : Path.Combine(AppContext.BaseDirectory, "helper", HelperExeName);
+        }
+    }
 
     public static bool IsHelperPresent => File.Exists(InstalledExePath);
 
