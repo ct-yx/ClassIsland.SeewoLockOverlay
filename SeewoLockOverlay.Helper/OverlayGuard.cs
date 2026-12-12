@@ -1,3 +1,5 @@
+using System.IO.MemoryMappedFiles;
+
 namespace SeewoLockOverlay.Helper;
 
 internal enum SuppressMode
@@ -37,12 +39,20 @@ internal sealed class OverlayGuard
     private readonly ManualResetEventSlim _loopReady = new(false);
 
     /// <summary>
-    /// 隐藏模式开关。注入模块通过 OpenEvent 读它，
-    /// 目标进程被重新拉起时不需要重新下发，新进程一注入就沿用当前状态。
+    /// 控制位。注入模块通过共享内存读它，目标进程被重新拉起时
+    /// 不需要重新下发，新进程一注入就沿用当前状态。
     /// </summary>
-    private const string HideEventName = @"Local\ClassIslandSeewoHide";
+    private const string ControlMapName = @"Local\ClassIslandSeewoControl";
 
-    private EventWaitHandle? _hideEvent;
+    private const int FlagHide = 0x01;
+
+    private const int FlagDisarm = 0x02;
+
+    private const int FlagNoTopmost = 0x04;
+
+    private MemoryMappedFile? _controlMap;
+
+    private MemoryMappedViewAccessor? _controlView;
 
     private NativeMethods.WinEventDelegate? _callback;
     private IntPtr _hook;
@@ -153,18 +163,24 @@ internal sealed class OverlayGuard
     }
 
     /// <summary>
-    /// 把隐藏开关同步给注入模块。事件存在即隐藏模式。
+    /// 把策略同步给注入模块。
+    ///
+    /// 显示课表：只禁止置顶，界面照常可见。
+    /// 隐藏界面：禁止置顶 + 隐藏窗口 + 解除输入拦截，三件事一起做。
     /// </summary>
     private void ApplyHideSwitch()
     {
-        if (_mode != SuppressMode.Hide)
+        if (_controlView is null)
         {
-            _hideEvent?.Reset();
-            return;
+            _controlMap = MemoryMappedFile.CreateOrOpen(ControlMapName, sizeof(int));
+            _controlView = _controlMap.CreateViewAccessor(0, sizeof(int));
         }
 
-        _hideEvent ??= new EventWaitHandle(false, EventResetMode.ManualReset, HideEventName);
-        _hideEvent.Set();
+        var flags = _mode == SuppressMode.Hide
+            ? FlagHide | FlagDisarm | FlagNoTopmost
+            : FlagNoTopmost;
+
+        _controlView.Write(0, flags);
     }
 
     private void Disable()
@@ -172,7 +188,9 @@ internal sealed class OverlayGuard
         lock (_sync)
         {
             _enabled = false;
-            _hideEvent?.Reset();
+
+            // 交还控制权：注入模块读到全 0 就不再干预
+            _controlView?.Write(0, 0);
 
             // 只还原可见性。置顶标志对方每秒会自己加回去，不需要我们插手。
             foreach (var hwnd in _hidden)

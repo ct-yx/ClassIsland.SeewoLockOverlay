@@ -1,18 +1,24 @@
 // SeewoLockOverlay.Injector
 //
-// 注入到目标进程，把"窗口置顶"这件事从源头掐掉。
+// 注入到目标进程，把它的"控制台面"能力逐条拆掉。
 //
-// 为什么是窗口过程而不是只 hook SetWindowPos：
-//   Chromium 的 HWNDMessageHandler 在 always_on_top_ 为真时，会在
-//   WM_WINDOWPOSCHANGING 里把 hwndInsertAfter 强行改回 HWND_TOPMOST。
-//   所以光在 SetWindowPos 入口做降级，消息一进窗口过程又被抬回去。
-//   这里在窗口过程返回之后修正 hwndInsertAfter —— 最后写入的值才是生效的值，
-//   于是目标进程自身的置顶逻辑、以及任何第三方子类化（windowHookFfi.dll）都拦不住。
+// 设计前提：
+//   目标进程由 guard 模块拉起（BootConfig.json 里 needGuard 为 true），
+//   杀掉必然被重新拉起。所以不去杀它，而是让它活着、但什么也做不了。
+//   注入模块常驻进程内，进程重启后由 helper 重新注入，状态从共享内存读回，
+//   外部不需要重新下发。
 //
-// 三道防线：
-//   1. CreateWindowExW 之后套一层窗口过程，改 WM_WINDOWPOSCHANGING
-//   2. hook SetWindowPos，入口处降级 HWND_TOPMOST
-//   3. hook SetWindowLongPtrW，禁止把 WS_EX_TOPMOST 写进扩展样式
+// 控制位（共享内存 Local\ClassIslandSeewoControl，DWORD）：
+//   bit0  隐藏顶层窗口
+//   bit1  解除输入拦截（不挂低级钩子、不阻断输入）
+//   bit2  禁止置顶
+//
+// 逐条拆掉的能力：
+//   1. 置顶   —— SetWindowPos / SetWindowLongPtrW / WM_WINDOWPOSCHANGING
+//   2. 显示   —— ShowWindow / WM_SHOWWINDOW
+//   3. 键盘   —— SetWindowsHookExW 的 WH_KEYBOARD_LL
+//   4. 鼠标   —— SetWindowsHookExW 的 WH_MOUSE_LL
+//   5. 阻断   —— BlockInput
 
 #include <windows.h>
 #include <unordered_map>
@@ -26,31 +32,29 @@ namespace
                                             int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
     using SetWindowPos_t = BOOL(WINAPI*)(HWND, HWND, int, int, int, int, UINT);
     using SetWindowLongPtrW_t = LONG_PTR(WINAPI*)(HWND, int, LONG_PTR);
+    using SetWindowsHookExW_t = HHOOK(WINAPI*)(int, HOOKPROC, HINSTANCE, DWORD);
+    using BlockInput_t = BOOL(WINAPI*)(BOOL);
 
     CreateWindowExW_t g_createWindowExW = nullptr;
     SetWindowPos_t g_setWindowPos = nullptr;
     SetWindowLongPtrW_t g_setWindowLongPtrW = nullptr;
+    SetWindowsHookExW_t g_setWindowsHookExW = nullptr;
+    BlockInput_t g_blockInput = nullptr;
+
+    constexpr wchar_t kControlName[] = L"Local\\ClassIslandSeewoControl";
+
+    constexpr DWORD kFlagHide = 0x01;
+    constexpr DWORD kFlagDisarm = 0x02;
+    constexpr DWORD kFlagNoTopmost = 0x04;
+
+    constexpr int kWhKeyboardLl = 13;
+    constexpr int kWhMouseLl = 14;
 
     std::mutex g_mutex;
     std::unordered_map<HWND, WNDPROC> g_origProcs;
 
-    // 隐藏模式开关：helper 在目标会话里创建/重置这个事件，
-    // 注入模块只负责读。进程被 guard 重新拉起时，事件还在，
-    // 新进程注入后立刻沿用同一状态，不需要外部再下发一次。
-    constexpr wchar_t kHideEventName[] = L"Local\\ClassIslandSeewoHide";
-
-    bool IsHideMode()
-    {
-        const HANDLE handle = OpenEventW(SYNCHRONIZE, FALSE, kHideEventName);
-        if (handle == nullptr)
-        {
-            return false;
-        }
-
-        const bool signaled = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
-        CloseHandle(handle);
-        return signaled;
-    }
+    HANDLE g_controlMap = nullptr;
+    DWORD* g_controlView = nullptr;
 
     void Log(const char* text)
     {
@@ -62,8 +66,8 @@ namespace
 
         wcscat_s(path, L"SeewoLockOverlay.Injector.log");
 
-        HANDLE file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ,
-                                  nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        const HANDLE file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ,
+                                        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE)
         {
             return;
@@ -75,7 +79,37 @@ namespace
         CloseHandle(file);
     }
 
-    /// 窗口过程：先交给原过程（含第三方子类化），再修正 z 序请求。
+    /// 读控制位。映射被重建过就重新打开。
+    DWORD Flags()
+    {
+        if (g_controlView == nullptr)
+        {
+            if (g_controlMap == nullptr)
+            {
+                g_controlMap = OpenFileMappingW(FILE_MAP_READ, FALSE, kControlName);
+            }
+
+            if (g_controlMap == nullptr)
+            {
+                return 0;
+            }
+
+            g_controlView = static_cast<DWORD*>(
+                MapViewOfFile(g_controlMap, FILE_MAP_READ, 0, 0, sizeof(DWORD)));
+
+            if (g_controlView == nullptr)
+            {
+                CloseHandle(g_controlMap);
+                g_controlMap = nullptr;
+                return 0;
+            }
+        }
+
+        return *g_controlView;
+    }
+
+    bool Has(DWORD flag) { return (Flags() & flag) != 0; }
+
     LRESULT CALLBACK GuardProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     {
         WNDPROC original = nullptr;
@@ -95,7 +129,8 @@ namespace
 
         const LRESULT result = CallWindowProcW(original, hwnd, msg, wParam, lParam);
 
-        if (msg == WM_WINDOWPOSCHANGING && lParam != 0)
+        // 先让原过程（含第三方子类化）把话说完，再覆盖它写下的值
+        if (msg == WM_WINDOWPOSCHANGING && lParam != 0 && Has(kFlagNoTopmost))
         {
             auto* pos = reinterpret_cast<WINDOWPOS*>(lParam);
             if (pos->hwndInsertAfter == HWND_TOPMOST)
@@ -104,9 +139,7 @@ namespace
             }
         }
 
-        // 隐藏模式：不管谁把窗口 show 出来，这里都按回去。
-        // 走窗口消息而不是外部轮询，所以 guard 把进程重新拉起来也照样生效。
-        if (IsHideMode() && IsWindowVisible(hwnd))
+        if (msg == WM_SHOWWINDOW && wParam != FALSE && Has(kFlagHide))
         {
             ShowWindow(hwnd, SW_HIDE);
         }
@@ -127,7 +160,6 @@ namespace
             return;
         }
 
-        // 只管顶层窗口，子控件不参与 z 序竞争
         if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CHILD) != 0)
         {
             return;
@@ -160,7 +192,7 @@ namespace
 
     BOOL WINAPI Hook_SetWindowPos(HWND hwnd, HWND insertAfter, int x, int y, int cx, int cy, UINT flags)
     {
-        if (insertAfter == HWND_TOPMOST)
+        if (insertAfter == HWND_TOPMOST && Has(kFlagNoTopmost))
         {
             insertAfter = HWND_NOTOPMOST;
         }
@@ -168,9 +200,19 @@ namespace
         return g_setWindowPos(hwnd, insertAfter, x, y, cx, cy, flags);
     }
 
+    BOOL WINAPI Hook_ShowWindow(HWND hwnd, int cmd)
+    {
+        if (cmd != SW_HIDE && Has(kFlagHide))
+        {
+            cmd = SW_HIDE;
+        }
+
+        return ShowWindow(hwnd, cmd);
+    }
+
     LONG_PTR WINAPI Hook_SetWindowLongPtrW(HWND hwnd, int index, LONG_PTR value)
     {
-        if (index == GWL_EXSTYLE)
+        if (index == GWL_EXSTYLE && Has(kFlagNoTopmost))
         {
             value &= ~static_cast<LONG_PTR>(WS_EX_TOPMOST);
         }
@@ -178,23 +220,50 @@ namespace
         return g_setWindowLongPtrW(hwnd, index, value);
     }
 
-    DWORD WINAPI InitThread(LPVOID)
+    /// 低级钩子一律不挂：键盘、鼠标不再被目标进程截走。
+    HHOOK WINAPI Hook_SetWindowsHookExW(int idHook, HOOKPROC proc, HINSTANCE module, DWORD threadId)
     {
-        // 已经存在的顶层窗口也补上，覆盖注入前就创建好的那些
-        const bool hideMode = IsHideMode();
+        if (Has(kFlagDisarm) && (idHook == kWhKeyboardLl || idHook == kWhMouseLl))
+        {
+            return nullptr;
+        }
 
+        return g_setWindowsHookExW(idHook, proc, module, threadId);
+    }
+
+    BOOL WINAPI Hook_BlockInput(BOOL block)
+    {
+        if (Has(kFlagDisarm))
+        {
+            return TRUE;
+        }
+
+        return g_blockInput(block);
+    }
+
+    void ApplyHideToExisting(bool hide)
+    {
         EnumWindows([](HWND hwnd, LPARAM param) -> BOOL
         {
-            Attach(hwnd);
-
-            // 注入发生在窗口创建之后时，这里补一刀
             if (*reinterpret_cast<const bool*>(param) && IsWindowVisible(hwnd))
             {
                 ShowWindow(hwnd, SW_HIDE);
             }
 
             return TRUE;
-        }, reinterpret_cast<LPARAM>(&hideMode));
+        }, reinterpret_cast<LPARAM>(&hide));
+    }
+
+    DWORD WINAPI InitThread(LPVOID)
+    {
+        EnumWindows([](HWND hwnd, LPARAM) -> BOOL
+        {
+            Attach(hwnd);
+            return TRUE;
+        }, 0);
+
+        // 注入发生在窗口创建之后时，这里补一刀
+        ApplyHideToExisting(Has(kFlagHide));
 
         if (MH_Initialize() != MH_OK)
         {
@@ -220,6 +289,14 @@ namespace
         MH_CreateHook(reinterpret_cast<LPVOID>(GetProcAddress(user32, "SetWindowLongPtrW")),
                       reinterpret_cast<LPVOID>(&Hook_SetWindowLongPtrW),
                       reinterpret_cast<LPVOID*>(&g_setWindowLongPtrW));
+
+        MH_CreateHook(reinterpret_cast<LPVOID>(GetProcAddress(user32, "SetWindowsHookExW")),
+                      reinterpret_cast<LPVOID>(&Hook_SetWindowsHookExW),
+                      reinterpret_cast<LPVOID*>(&g_setWindowsHookExW));
+
+        MH_CreateHook(reinterpret_cast<LPVOID>(GetProcAddress(user32, "BlockInput")),
+                      reinterpret_cast<LPVOID>(&Hook_BlockInput),
+                      reinterpret_cast<LPVOID*>(&g_blockInput));
 
         const MH_STATUS status = MH_EnableHook(MH_ALL_HOOKS);
         Log(status == MH_OK ? "hooks enabled" : "MH_EnableHook failed");
