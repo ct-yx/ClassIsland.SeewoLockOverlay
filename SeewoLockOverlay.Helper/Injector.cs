@@ -9,7 +9,13 @@ namespace SeewoLockOverlay.Helper;
 /// </summary>
 internal static class Injector
 {
-    private const uint ProcessAllAccess = 0x1F0FFF;
+    // 最小权限集：ALL_ACCESS 会带上一些目标进程可能拒绝的位
+    private const uint ProcessNeededAccess =
+        0x0002   // PROCESS_CREATE_THREAD
+        | 0x0008 // PROCESS_VM_OPERATION
+        | 0x0010 // PROCESS_VM_READ
+        | 0x0020 // PROCESS_VM_WRITE
+        | 0x0400; // PROCESS_QUERY_INFORMATION
 
     private const uint MemCommitReserve = 0x3000;
 
@@ -37,6 +43,9 @@ internal static class Injector
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool VirtualFreeEx(IntPtr process, IntPtr address, IntPtr size, uint freeType);
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr GetModuleHandleW(string name);
 
@@ -50,7 +59,7 @@ internal static class Injector
             return false;
         }
 
-        var process = OpenProcess(ProcessAllAccess, false, processId);
+        var process = OpenProcess(ProcessNeededAccess, false, processId);
         if (process == IntPtr.Zero)
         {
             return false;
@@ -83,11 +92,15 @@ internal static class Injector
 
             if (thread == IntPtr.Zero)
             {
+                VirtualFreeEx(process, remote, IntPtr.Zero, 0x8000);
                 return false;
             }
 
             WaitForSingleObject(thread, 5000);
             CloseHandle(thread);
+
+            // 路径字符串已经用完，释放掉远端分配
+            VirtualFreeEx(process, remote, IntPtr.Zero, 0x8000);
             return true;
         }
         finally
