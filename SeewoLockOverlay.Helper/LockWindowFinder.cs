@@ -18,8 +18,11 @@ namespace SeewoLockOverlay.Helper;
 ///   - WS_EX_TOPMOST：目标窗口不一定一直是 topmost，不能作为必要条件；
 ///   - 进程内窗口序号：窗口会被销毁重建，序号不稳定。
 ///
-/// 进程表缓存 300ms：窗口重建时 PID 不变，走缓存就够；
-/// 进程整个重启时最多 300ms 后就能认出新 PID，不会留下空窗。
+/// 进程识别不做定时刷新，改成按 PID 惰性查询：
+/// 某个 PID 第一次出现时查一次进程名并记住，之后都是字典命中。
+/// 新进程的第一个窗口事件就能被认出来，不存在等待窗口；
+/// 每个 PID 只付一次查询成本，非目标进程也不会反复查。
+/// PID 复用由 FindAll 周期重建缓存来校正。
 /// </summary>
 internal static class LockWindowFinder
 {
@@ -33,15 +36,14 @@ internal static class LockWindowFinder
 
     private const int MinHeight = 600;
 
-    private const int PidCacheMs = 300;
-
     private static readonly NativeMethods.EnumWindowsProc EnumProc = OnEnumWindow;
 
     private static readonly List<IntPtr> Buffer = [];
 
-    private static readonly HashSet<uint> Pids = [];
+    /// <summary>PID → 是否属于目标进程。首次见到某个 PID 时查一次。</summary>
+    private static readonly Dictionary<uint, bool> PidCache = [];
 
-    private static long _pidsExpireAt;
+    private static readonly object PidLock = new();
 
     private const int MonitorCacheMs = 5000;
 
@@ -65,7 +67,7 @@ internal static class LockWindowFinder
         }
 
         NativeMethods.GetWindowThreadProcessId(hwnd, out var pid);
-        if (!GetPids().Contains(pid))
+        if (!IsTargetPid(pid))
         {
             return false;
         }
@@ -93,7 +95,19 @@ internal static class LockWindowFinder
     {
         Buffer.Clear();
 
-        if (GetPids().Count == 0)
+        // 用真实进程表重建一次缓存，顺带校正可能被复用的 PID
+        var live = CollectPids();
+
+        lock (PidLock)
+        {
+            PidCache.Clear();
+            foreach (var pid in live)
+            {
+                PidCache[pid] = true;
+            }
+        }
+
+        if (live.Count == 0)
         {
             return [];
         }
@@ -103,8 +117,47 @@ internal static class LockWindowFinder
         return [.. Buffer];
     }
 
-    /// <summary>进程重启后立刻刷新，不等缓存过期。</summary>
-    public static void InvalidateProcessCache() => _pidsExpireAt = 0;
+    /// <summary>
+    /// PID 是否属于目标进程。首次遇到某个 PID 才查一次进程名，之后走字典。
+    /// </summary>
+    private static bool IsTargetPid(uint pid)
+    {
+        if (pid == 0)
+        {
+            return false;
+        }
+
+        lock (PidLock)
+        {
+            if (PidCache.TryGetValue(pid, out var known))
+            {
+                return known;
+            }
+        }
+
+        var isTarget = LookupProcessName(pid);
+
+        lock (PidLock)
+        {
+            PidCache[pid] = isTarget;
+        }
+
+        return isTarget;
+    }
+
+    private static bool LookupProcessName(uint pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById((int)pid);
+            return ProcessNames.Contains(process.ProcessName, StringComparer.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            // 进程刚好退出
+            return false;
+        }
+    }
 
     private static bool OnEnumWindow(IntPtr hwnd, IntPtr lParam)
     {
@@ -116,15 +169,9 @@ internal static class LockWindowFinder
         return true;
     }
 
-    private static HashSet<uint> GetPids()
+    private static HashSet<uint> CollectPids()
     {
-        var now = Environment.TickCount64;
-        if (now < _pidsExpireAt)
-        {
-            return Pids;
-        }
-
-        Pids.Clear();
+        var pids = new HashSet<uint>();
 
         foreach (var name in ProcessNames)
         {
@@ -134,7 +181,7 @@ internal static class LockWindowFinder
                 {
                     using (process)
                     {
-                        Pids.Add((uint)process.Id);
+                        pids.Add((uint)process.Id);
                     }
                 }
             }
@@ -144,8 +191,7 @@ internal static class LockWindowFinder
             }
         }
 
-        _pidsExpireAt = now + PidCacheMs;
-        return Pids;
+        return pids;
     }
 
     private static bool MatchesAnyMonitor(NativeMethods.RECT rect)

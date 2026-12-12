@@ -21,6 +21,10 @@ internal static class Program
             return 1;
         }
 
+        // 原生模块和 helper 放在一起，随包分发
+        var injectorPath = Path.Combine(AppContext.BaseDirectory, "SeewoLockOverlay.Injector.dll");
+        SeewoWatcher.Start(injectorPath);
+
         var loop = new Thread(Guard.RunMessageLoop)
         {
             IsBackground = true,

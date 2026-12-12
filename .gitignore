@@ -4,3 +4,6 @@ cipx/
 .refs/
 *.user
 .DS_Store
+x64/
+*.vcxproj.user
+*.obj

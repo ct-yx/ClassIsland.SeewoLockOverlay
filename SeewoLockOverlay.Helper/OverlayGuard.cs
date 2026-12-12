@@ -168,7 +168,6 @@ internal sealed class OverlayGuard
             if (_needRescan)
             {
                 _needRescan = false;
-                LockWindowFinder.InvalidateProcessCache();
                 RefreshTracked(force: true);
             }
             else if (++_pumpTicks >= RescanIntervalMs / PumpIntervalMs)

@@ -21,6 +21,9 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      # 原生注入模块用 MSVC 编译，插件的 BuildHelper target 会调 msbuild
+      - uses: microsoft/setup-msbuild@v2
+
       # helper 是自包含单文件，由插件工程的 BuildHelper target 先 publish 到 bin/.../helper/
       # CreateCipx 由 ClassIsland.PluginSdk 提供，构建成功后自动在 <项目目录>/cipx/ 下生成 .cipx 与 checksums.md
       - name: Build plugin

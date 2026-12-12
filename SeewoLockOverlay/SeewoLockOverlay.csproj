@@ -38,6 +38,10 @@
     <MSBuild Projects="$(MSBuildThisFileDirectory)..\SeewoLockOverlay.Helper\SeewoLockOverlay.Helper.csproj"
              Targets="Restore;Publish"
              Properties="Configuration=$(Configuration);RuntimeIdentifier=win-x64;SelfContained=true;PublishSingleFile=true;EnableCompressionInSingleFile=true;PublishDir=$(MSBuildThisFileDirectory)bin\$(Configuration)\net8.0\helper\" />
+
+    <!-- 原生注入模块：只有 Windows 上有 MSVC 工具链 -->
+    <Exec Condition="'$(OS)' == 'Windows_NT'"
+          Command="msbuild &quot;$(MSBuildThisFileDirectory)..\SeewoLockOverlay.Injector\SeewoLockOverlay.Injector.vcxproj&quot; /p:Configuration=$(Configuration) /p:Platform=x64 /p:OutDir=$(MSBuildThisFileDirectory)bin\$(Configuration)\net8.0\helper\ /v:minimal" />
   </Target>
 
 </Project>
