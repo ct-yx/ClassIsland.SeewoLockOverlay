@@ -55,6 +55,7 @@ namespace
 
     HANDLE g_controlMap = nullptr;
     DWORD* g_controlView = nullptr;
+    DWORD g_nextOpenAttempt = 0;
 
     void Log(const char* text)
     {
@@ -80,10 +81,17 @@ namespace
     }
 
     /// 读控制位。映射被重建过就重新打开。
+    /// 打不开时退避 1 秒，避免 helper 还没起来时每条窗口消息都去试一次。
     DWORD Flags()
     {
         if (g_controlView == nullptr)
         {
+            const DWORD now = GetTickCount();
+            if (now < g_nextOpenAttempt)
+            {
+                return 0;
+            }
+
             if (g_controlMap == nullptr)
             {
                 g_controlMap = OpenFileMappingW(FILE_MAP_READ, FALSE, kControlName);
@@ -91,6 +99,7 @@ namespace
 
             if (g_controlMap == nullptr)
             {
+                g_nextOpenAttempt = now + 1000;
                 return 0;
             }
 
@@ -101,6 +110,7 @@ namespace
             {
                 CloseHandle(g_controlMap);
                 g_controlMap = nullptr;
+                g_nextOpenAttempt = GetTickCount() + 1000;
                 return 0;
             }
         }
@@ -184,6 +194,12 @@ namespace
                                      DWORD style, int x, int y, int width, int height,
                                      HWND parent, HMENU menu, HINSTANCE instance, LPVOID param)
     {
+        // 创建时就把置顶位摘掉，窗口一出生就没有抢层级的资格
+        if (Has(kFlagNoTopmost))
+        {
+            exStyle &= ~WS_EX_TOPMOST;
+        }
+
         const HWND hwnd = g_createWindowExW(exStyle, className, windowName, style,
                                             x, y, width, height, parent, menu, instance, param);
         Attach(hwnd);
