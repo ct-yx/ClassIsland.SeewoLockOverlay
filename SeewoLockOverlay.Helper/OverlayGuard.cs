@@ -31,7 +31,7 @@ internal sealed class OverlayGuard
     /// 隐藏模式下窗口已不可见，这一步没有视觉效果；
     /// 清置顶模式下窗口仍然可见，必须足够快，才能把每秒重刷的窗口期压到感知阈值以下。
     /// </summary>
-    private const int PumpIntervalMs = 20;
+    private const int PumpIntervalMs = 7;
 
     private readonly object _sync = new();
     private readonly HashSet<IntPtr> _tracked = [];
@@ -57,7 +57,10 @@ internal sealed class OverlayGuard
     private NativeMethods.WinEventDelegate? _callback;
     private IntPtr _hook;
     private uint _loopThreadId;
-    private Timer? _pump;
+    private IntPtr _pumpTimer;
+    private Thread? _pumpThread;
+    private Timer? _fallbackPump;
+    private volatile bool _pumpRunning;
     private int _pumpTicks;
     private volatile bool _enabled;
     private SuppressMode _mode = SuppressMode.Hide;
@@ -158,8 +161,79 @@ internal sealed class OverlayGuard
         }
 
         _pumpTicks = 0;
-        _pump ??= new Timer(OnPump, null, PumpIntervalMs, PumpIntervalMs);
-        _pump.Change(PumpIntervalMs, PumpIntervalMs);
+        StartPump();
+    }
+
+    /// <summary>
+    /// 启动压制循环。
+    ///
+    /// 普通 Timer 在 Windows 上的实际分辨率约 15.6ms，设 7ms 也只会跑到 15~31ms。
+    /// 这里用 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 拿到真正的毫秒级节拍，
+    /// 且只影响这一个定时器，不需要 timeBeginPeriod 那种全局副作用。
+    /// 老系统上创建失败就退回普通 Timer。
+    /// </summary>
+    private void StartPump()
+    {
+        if (_pumpRunning || _fallbackPump is not null)
+        {
+            return;
+        }
+
+        _pumpTimer = NativeMethods.CreateWaitableTimerExW(
+            IntPtr.Zero,
+            null,
+            NativeMethods.CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+            NativeMethods.TIMER_ALL_ACCESS);
+
+        if (_pumpTimer == IntPtr.Zero)
+        {
+            _fallbackPump = new Timer(OnPump, null, PumpIntervalMs, PumpIntervalMs);
+            return;
+        }
+
+        _pumpRunning = true;
+        _pumpThread = new Thread(PumpLoop)
+        {
+            IsBackground = true,
+            Name = "overlay-pump"
+        };
+        _pumpThread.Start();
+    }
+
+    private void PumpLoop()
+    {
+        // 负值表示相对时间，单位 100ns
+        var due = -(long)PumpIntervalMs * 10_000;
+
+        if (!NativeMethods.SetWaitableTimer(
+                _pumpTimer, ref due, PumpIntervalMs, IntPtr.Zero, IntPtr.Zero, false))
+        {
+            _pumpRunning = false;
+            return;
+        }
+
+        while (_pumpRunning)
+        {
+            // 超时只是让我们有机会复查 _pumpRunning，不是错误
+            if (NativeMethods.WaitForSingleObject(_pumpTimer, 500) != 0)
+            {
+                continue;
+            }
+
+            OnPump(null);
+        }
+    }
+
+    private void StopPump()
+    {
+        _pumpRunning = false;
+
+        _fallbackPump?.Change(Timeout.Infinite, Timeout.Infinite);
+
+        if (_pumpTimer != IntPtr.Zero)
+        {
+            NativeMethods.CancelWaitableTimer(_pumpTimer);
+        }
     }
 
     /// <summary>
@@ -210,7 +284,7 @@ internal sealed class OverlayGuard
             _tracked.Clear();
         }
 
-        _pump?.Change(Timeout.Infinite, Timeout.Infinite);
+        StopPump();
     }
 
     private void OnPump(object? state)

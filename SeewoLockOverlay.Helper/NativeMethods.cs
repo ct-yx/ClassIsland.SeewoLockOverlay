@@ -170,6 +170,33 @@ internal static class NativeMethods
     [DllImport("kernel32.dll")]
     public static extern uint GetCurrentThreadId();
 
+    // ---- 高精度定时器 ----
+    // 普通 Timer 在 Windows 上实际分辨率约 15.6ms，且受全局时钟节拍影响。
+    // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION（Win10 1803+）只提升这一个定时器的精度，
+    // 不需要 timeBeginPeriod，不会拖累整机功耗策略。
+
+    public const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002;
+
+    public const uint TIMER_ALL_ACCESS = 0x1F0003;
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    public static extern IntPtr CreateWaitableTimerExW(
+        IntPtr attributes, string? name, uint flags, uint access);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetWaitableTimer(
+        IntPtr timer, ref long dueTime, int period,
+        IntPtr routine, IntPtr argument, bool resume);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CancelWaitableTimer(IntPtr timer);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr handle);
+
     public static bool IsTopmost(IntPtr hwnd)
     {
         var ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
