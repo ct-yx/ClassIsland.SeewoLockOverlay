@@ -36,7 +36,7 @@
   -->
   <Target Name="BuildHelper" BeforeTargets="Build">
     <MSBuild Projects="$(MSBuildThisFileDirectory)..\SeewoLockOverlay.Helper\SeewoLockOverlay.Helper.csproj"
-             Targets="Build"
+             Targets="Restore;Build"
              Properties="Configuration=$(Configuration)" />
   </Target>
 

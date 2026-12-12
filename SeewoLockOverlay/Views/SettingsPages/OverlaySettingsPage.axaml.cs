@@ -12,6 +12,7 @@ namespace SeewoLockOverlay.Views.SettingsPages;
 public partial class OverlaySettingsPage : SettingsPageBase
 {
     private readonly DispatcherTimer _timer;
+    private bool _ready;
 
     public OverlaySettingsPage()
     {
@@ -20,8 +21,9 @@ public partial class OverlaySettingsPage : SettingsPageBase
         // 先落值再挂事件，避免初始化时把默认值写回配置
         UntopmostRadio.IsChecked = !Plugin.Settings.HideLockScreen;
         HideRadio.IsChecked = Plugin.Settings.HideLockScreen;
-        UntopmostRadio.Checked += OnModeChanged;
-        HideRadio.Checked += OnModeChanged;
+        UntopmostRadio.IsCheckedChanged += OnModeChanged;
+        HideRadio.IsCheckedChanged += OnModeChanged;
+        _ready = true;
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _timer.Tick += (_, _) => RefreshStatus();
@@ -35,6 +37,11 @@ public partial class OverlaySettingsPage : SettingsPageBase
 
     private void OnModeChanged(object? sender, RoutedEventArgs e)
     {
+        if (!_ready)
+        {
+            return;
+        }
+
         var hide = HideRadio.IsChecked == true;
         if (Plugin.Settings.HideLockScreen == hide)
         {
