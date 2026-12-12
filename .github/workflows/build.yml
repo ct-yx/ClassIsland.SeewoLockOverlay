@@ -3,8 +3,12 @@ name: build
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -17,8 +21,8 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      # CreateCipx 由 ClassIsland.PluginSdk 提供，AfterTargets=Build，
-      # 构建成功后自动在 <项目目录>/cipx/ 下生成 .cipx 与 checksums.md
+      # helper 是自包含单文件，由插件工程的 BuildHelper target 先 publish 到 bin/.../helper/
+      # CreateCipx 由 ClassIsland.PluginSdk 提供，构建成功后自动在 <项目目录>/cipx/ 下生成 .cipx 与 checksums.md
       - name: Build plugin
         run: dotnet build SeewoLockOverlay/SeewoLockOverlay.csproj -c Release
 
@@ -29,3 +33,11 @@ jobs:
             SeewoLockOverlay/cipx/*.cipx
             SeewoLockOverlay/cipx/checksums.md
           if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: SeewoLockOverlay/cipx/*.cipx
+          prerelease: true
+          generate_release_notes: true
