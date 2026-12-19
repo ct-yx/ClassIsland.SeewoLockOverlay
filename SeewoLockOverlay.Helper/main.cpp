@@ -131,16 +131,61 @@ namespace
         return true;
     }
 
+    void TerminateOrphanWorkers()
+    {
+        const DWORD self = GetCurrentProcessId();
+        HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snapshot == INVALID_HANDLE_VALUE)
+        {
+            return;
+        }
+
+        PROCESSENTRY32W entry = {};
+        entry.dwSize = sizeof(entry);
+        if (Process32FirstW(snapshot, &entry))
+        {
+            do
+            {
+                if (entry.th32ProcessID == self ||
+                    _wcsicmp(entry.szExeFile, L"SeewoLockOverlay.Helper.exe") != 0)
+                {
+                    continue;
+                }
+
+                HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, entry.th32ProcessID);
+                if (process == nullptr)
+                {
+                    continue;
+                }
+
+                if (TerminateProcess(process, 0))
+                {
+                    WaitForSingleObject(process, 1000);
+                    Log("supervisor terminated orphan pid=%lu",
+                        static_cast<unsigned long>(entry.th32ProcessID));
+                }
+                CloseHandle(process);
+            } while (Process32NextW(snapshot, &entry));
+        }
+        CloseHandle(snapshot);
+    }
+
     int RunSupervisor()
     {
         HANDLE supervisorMutex = CreateMutexW(nullptr, TRUE, L"Global\\ClassIslandSeewoOverlaySupervisor");
-        if (supervisorMutex != nullptr && GetLastError() == ERROR_ALREADY_EXISTS)
+        if (supervisorMutex == nullptr)
+        {
+            Log("supervisor mutex failed error=%lu", static_cast<unsigned long>(GetLastError()));
+            return 1;
+        }
+        if (GetLastError() == ERROR_ALREADY_EXISTS)
         {
             CloseHandle(supervisorMutex);
             return 0;
         }
 
         EnablePrivilege(L"SeDebugPrivilege");
+        TerminateOrphanWorkers();
         Log("supervisor started session=%lu", static_cast<unsigned long>(CurrentSessionId()));
 
         HANDLE child = nullptr;
@@ -158,22 +203,33 @@ namespace
             if (child != nullptr)
             {
                 const DWORD wait = WaitForSingleObject(child, 1000);
-                if (wait == WAIT_TIMEOUT && activeSession == childSession)
+                if (wait == WAIT_TIMEOUT)
                 {
-                    continue;
-                }
+                    if (activeSession == childSession)
+                    {
+                        continue;
+                    }
 
-                if (wait == WAIT_TIMEOUT && activeSession != childSession)
-                {
                     Log("supervisor switching worker session %lu -> %lu",
                         static_cast<unsigned long>(childSession), static_cast<unsigned long>(activeSession));
                     TerminateProcess(child, 0);
                     WaitForSingleObject(child, 2000);
                 }
-                else if (wait != WAIT_TIMEOUT)
+                else
                 {
-                    Log("supervisor worker exited pid=%lu", static_cast<unsigned long>(GetProcessId(child)));
-                    Sleep(500);
+                    DWORD exitCode = 0;
+                    GetExitCodeProcess(child, &exitCode);
+                    Log("supervisor worker exited pid=%lu code=%lu",
+                        static_cast<unsigned long>(GetProcessId(child)), static_cast<unsigned long>(exitCode));
+                    CloseHandle(child);
+                    child = nullptr;
+                    if (exitCode == 42)
+                    {
+                        Log("supervisor stopping after worker EXIT");
+                        return 0;
+                    }
+                    Sleep(exitCode == 3 ? 1000 : 500);
+                    continue;
                 }
                 CloseHandle(child);
                 child = nullptr;
@@ -200,7 +256,7 @@ namespace
         return WriteFile(pipe, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) != FALSE;
     }
 
-    void ServePipe(OverlayGuard& guard, SeewoWatcher& watcher, SeewoKiller& killer)
+    bool ServePipe(OverlayGuard& guard, SeewoWatcher& watcher, SeewoKiller& killer)
     {
         PSECURITY_DESCRIPTOR descriptor = nullptr;
         SECURITY_ATTRIBUTES attributes = {};
@@ -211,7 +267,8 @@ namespace
             attributes.lpSecurityDescriptor = descriptor;
         }
 
-        while (true)
+        bool shouldExit = false;
+        while (!shouldExit)
         {
             HANDLE pipe = CreateNamedPipeW(
                 kPipeName,
@@ -237,7 +294,7 @@ namespace
             }
 
             std::string pending;
-            bool shouldExit = false;
+            bool connectionExit = false;
             while (true)
             {
                 size_t newline = pending.find('\n');
@@ -283,17 +340,17 @@ namespace
 
                 if (reply == "OK BYE\r\n")
                 {
-                    shouldExit = true;
+                    connectionExit = true;
                     break;
                 }
             }
 
-            FlushFileBuffers(pipe);
             DisconnectNamedPipe(pipe);
             CloseHandle(pipe);
 
-            if (shouldExit)
+            if (connectionExit)
             {
+                shouldExit = true;
                 break;
             }
         }
@@ -302,6 +359,7 @@ namespace
         {
             LocalFree(descriptor);
         }
+        return shouldExit;
     }
 
     int RunWorker(DWORD expectedSession)
@@ -314,15 +372,17 @@ namespace
             return 2;
         }
 
-        HANDLE workerMutex = CreateMutexW(nullptr, TRUE, L"Local\\ClassIslandSeewoOverlayWorker");
-        if (workerMutex == nullptr || GetLastError() == ERROR_ALREADY_EXISTS)
+        HANDLE workerMutex = CreateMutexW(nullptr, TRUE, L"Global\\ClassIslandSeewoOverlayWorker");
+        if (workerMutex == nullptr)
+        {
+            Log("worker mutex failed error=%lu", static_cast<unsigned long>(GetLastError()));
+            return 1;
+        }
+        if (GetLastError() == ERROR_ALREADY_EXISTS)
         {
             Log("worker already running session=%lu", static_cast<unsigned long>(sessionId));
-            if (workerMutex != nullptr)
-            {
-                CloseHandle(workerMutex);
-            }
-            return 0;
+            CloseHandle(workerMutex);
+            return 3;
         }
 
         EnablePrivilege(L"SeDebugPrivilege");
@@ -338,14 +398,15 @@ namespace
         SeewoWatcher watcher;
         watcher.Start(GetExeDirectory() + L"\\SeewoLockOverlay.Injector.dll");
 
-        ServePipe(guard, watcher, killer);
+        const bool exitRequested = ServePipe(guard, watcher, killer);
 
         watcher.Stop();
         guard.Stop();
         killer.Stop();
         CloseHandle(workerMutex);
-        Log("worker exited session=%lu", static_cast<unsigned long>(sessionId));
-        return 0;
+        Log("worker exited session=%lu exitRequested=%d", static_cast<unsigned long>(sessionId),
+            exitRequested ? 1 : 0);
+        return exitRequested ? 42 : 0;
     }
 }
 

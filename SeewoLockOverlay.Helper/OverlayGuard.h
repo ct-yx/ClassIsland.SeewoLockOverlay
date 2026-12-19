@@ -46,6 +46,7 @@ private:
     std::atomic<bool> _useTimer{ true };
     std::atomic<bool> _stop{ false };
     HANDLE _pumpTimer = nullptr;
+    HANDLE _pumpWake = nullptr;
     HANDLE _loopReady = nullptr;
     DWORD _loopThreadId = 0;
     HWINEVENTHOOK _hook = nullptr;

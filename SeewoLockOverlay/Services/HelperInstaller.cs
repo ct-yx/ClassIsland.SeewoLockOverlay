@@ -6,7 +6,7 @@ namespace SeewoLockOverlay.Services;
 
 /// <summary>
 /// 把 helper 装成 SYSTEM 计划任务。
-/// 用计划任务而不是 Windows 服务：服务跑在 Session 0，看不见用户桌面的窗口。
+/// 计划任务只负责以 SYSTEM 启动 supervisor，worker 由 supervisor 切到活动用户会话。
 /// </summary>
 internal static class HelperInstaller
 {
@@ -53,16 +53,14 @@ internal static class HelperInstaller
             return (false, $"插件包内找不到 helper：{SourceExePath}");
         }
 
-        // 旧版 helper 可能仍在运行，先请它退出，避免文件被占用导致覆盖失败。
-        HelperClient.ShutdownHelper();
-        Thread.Sleep(150);
+        // 旧版或正在运行的 helper 先正常退出，释放文件锁并让 DLL 心跳停止。
+        StopRunningHelper();
 
         try
         {
             Directory.CreateDirectory(InstallDirectory);
             File.Copy(SourceExePath, InstalledExePath, true);
 
-            // helper 依赖 .NET 8，把同目录的附属文件一并带上
             foreach (var file in Directory.GetFiles(Path.GetDirectoryName(SourceExePath)!))
             {
                 var name = Path.GetFileName(file);
@@ -86,26 +84,37 @@ internal static class HelperInstaller
         }
 
         var script = string.Join("\r\n",
-            "@echo off",
+            "chcp 65001 >nul",
+            $"schtasks /end /tn {TaskName} >nul 2>&1",
             "taskkill /F /IM SeewoLockOverlay.Helper.exe >nul 2>&1",
             $"schtasks /create /tn {TaskName} /tr \"{InstalledExePath}\" /sc onlogon /ru SYSTEM /rl HIGHEST /f",
             $"schtasks /run /tn {TaskName}");
 
-        var (code, _, stderr) = RunElevatedScript(script);
-        return code == 0
-            ? (true, "helper 已安装并启动")
-            : (false, $"注册计划任务失败：{stderr}".Trim());
+        var (code, output, _) = RunElevatedScript(script);
+        if (code != 0)
+        {
+            return (false, $"注册或启动计划任务失败：{FirstNonEmpty(output, $"退出码 {code}")}");
+        }
+
+        if (!WaitForHelperReady(5000))
+        {
+            return (false, "计划任务已触发，但 helper 未响应；请查看安装目录下的 helper.log");
+        }
+
+        return (true, "helper 已安装并启动");
     }
 
     public static (bool Ok, string Message) Uninstall()
     {
+        StopRunningHelper();
+
         var script = string.Join("\r\n",
-            "@echo off",
+            "chcp 65001 >nul",
             $"schtasks /end /tn {TaskName} >nul 2>&1",
             "taskkill /F /IM SeewoLockOverlay.Helper.exe >nul 2>&1",
             $"schtasks /delete /tn {TaskName} /f");
 
-        var (code, _, stderr) = RunElevatedScript(script);
+        var (code, output, _) = RunElevatedScript(script);
 
         try
         {
@@ -121,15 +130,82 @@ internal static class HelperInstaller
 
         return code == 0
             ? (true, "helper 已卸载")
-            : (false, $"删除计划任务失败：{stderr}".Trim());
+            : (false, $"删除计划任务失败：{FirstNonEmpty(output, $"退出码 {code}")}");
     }
 
     public static (bool Ok, string Message) StartTask()
     {
-        var (code, _, stderr) = RunElevatedScript($"schtasks /run /tn {TaskName}");
-        return code == 0
-            ? (true, "已请求启动 helper")
-            : (false, $"启动失败：{stderr}".Trim());
+        if (!IsTaskRegistered())
+        {
+            return (false, "计划任务未注册，请先安装 helper");
+        }
+
+        if (HelperClient.TryGetStatus(out _) || HelperClient.IsAlive())
+        {
+            return (true, "helper 已在运行");
+        }
+
+        var (code, output, _) = RunElevatedScript($"schtasks /run /tn {TaskName}");
+        if (code != 0)
+        {
+            return (false, $"启动失败：{FirstNonEmpty(output, $"退出码 {code}")}");
+        }
+
+        if (!WaitForHelperReady(5000))
+        {
+            return (false, "任务已触发，但 helper 未响应；请查看安装目录下的 helper.log");
+        }
+
+        return (true, "helper 已启动");
+    }
+
+    private static void StopRunningHelper()
+    {
+        if (!IsHelperProcessRunning())
+        {
+            return;
+        }
+
+        HelperClient.ShutdownHelper();
+        var deadline = Environment.TickCount64 + 1500;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (!IsHelperProcessRunning())
+            {
+                return;
+            }
+            Thread.Sleep(50);
+        }
+    }
+
+    private static bool IsHelperProcessRunning()
+    {
+        var processes = Process.GetProcessesByName("SeewoLockOverlay.Helper");
+        foreach (var process in processes)
+        {
+            process.Dispose();
+        }
+        return processes.Length > 0;
+    }
+
+    private static bool WaitForHelperReady(int timeoutMs)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (HelperClient.TryGetStatus(out _) || HelperClient.IsAlive())
+            {
+                return true;
+            }
+            Thread.Sleep(100);
+        }
+        return false;
+    }
+
+    private static string FirstNonEmpty(string first, string fallback)
+    {
+        var text = first.Trim();
+        return text.Length > 0 ? text : fallback;
     }
 
     private static (int Code, string Stdout, string Stderr) Run(string file, string args)
@@ -148,7 +224,7 @@ internal static class HelperInstaller
 
             if (process is null)
             {
-                return (-1, string.Empty, "无法启动进程");
+                return (-1, string.Empty, "启动进程失败");
             }
 
             var stdout = process.StandardOutput.ReadToEnd();
@@ -168,14 +244,20 @@ internal static class HelperInstaller
 
     /// <summary>
     /// 走 .bat 而不是拼 cmd 参数，省掉引号转义的坑。
+    /// 提权脚本的输出写入临时文件并回传，避免错误信息被吞。
     /// </summary>
     private static (int Code, string Stdout, string Stderr) RunElevatedScript(string script)
     {
-        var bat = Path.Combine(Path.GetTempPath(), $"ci_seewo_{Guid.NewGuid():N}.bat");
+        var id = Guid.NewGuid().ToString("N");
+        var bat = Path.Combine(Path.GetTempPath(), $"ci_seewo_{id}.bat");
+        var log = Path.Combine(Path.GetTempPath(), $"ci_seewo_{id}.log");
 
         try
         {
-            File.WriteAllText(bat, script + "\r\n", Encoding.ASCII);
+            var batch = "@echo off\r\n" +
+                        "(\r\n" + script + "\r\n) > \"" + log + "\" 2>&1\r\n" +
+                        "exit /b %ERRORLEVEL%\r\n";
+            File.WriteAllText(bat, batch, Encoding.ASCII);
 
             using var process = Process.Start(new ProcessStartInfo
             {
@@ -191,13 +273,14 @@ internal static class HelperInstaller
                 return (-1, string.Empty, "提权被拒绝");
             }
 
-            // 超时之后进程还活着，读 ExitCode 会抛异常
             if (!process.WaitForExit(30000))
             {
-                return (-1, string.Empty, "提权脚本超时，请检查 UAC 提示是否被忽略");
+                var timeoutOutput = File.Exists(log) ? File.ReadAllText(log) : string.Empty;
+                return (-1, timeoutOutput, "提权脚本超时，请检查 UAC 提示是否被忽略");
             }
 
-            return (process.ExitCode, string.Empty, string.Empty);
+            var output = File.Exists(log) ? File.ReadAllText(log).Trim() : string.Empty;
+            return (process.ExitCode, output, output);
         }
         catch (Exception ex)
         {
@@ -208,6 +291,7 @@ internal static class HelperInstaller
             try
             {
                 File.Delete(bat);
+                File.Delete(log);
             }
             catch
             {

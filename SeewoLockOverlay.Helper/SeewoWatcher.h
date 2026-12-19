@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Common.h"
+#include <map>
 
 class SeewoWatcher
 {
@@ -20,5 +21,6 @@ private:
     std::mutex _stateMutex;
     std::vector<DWORD> _injected;
     std::vector<DWORD> _failed;
+    std::map<DWORD, ULONGLONG> _retryAfter;
     std::wstring _lastError;
 };

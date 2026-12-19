@@ -116,11 +116,30 @@ void SeewoWatcher::Sweep()
         prune(_failed);
     }
 
-    static std::map<DWORD, ULONGLONG> retryAfter;
     const ULONGLONG now = GetTickCount64();
+    for (auto it = _retryAfter.begin(); it != _retryAfter.end();)
+    {
+        if (!IsProcessAlive(it->first))
+        {
+            it = _retryAfter.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
+    DWORD currentSession = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &currentSession);
 
     for (DWORD pid : liveTargets)
     {
+        DWORD targetSession = 0;
+        if (!ProcessIdToSessionId(pid, &targetSession) || targetSession != currentSession)
+        {
+            continue;
+        }
+
         {
             std::lock_guard<std::mutex> lock(_stateMutex);
             if (std::find(_injected.begin(), _injected.end(), pid) != _injected.end())
@@ -129,8 +148,8 @@ void SeewoWatcher::Sweep()
             }
         }
 
-        auto retry = retryAfter.find(pid);
-        if (retry != retryAfter.end() && now < retry->second)
+        auto retry = _retryAfter.find(pid);
+        if (retry != _retryAfter.end() && now < retry->second)
         {
             continue;
         }
@@ -144,7 +163,7 @@ void SeewoWatcher::Sweep()
         std::wstring error;
         if (InjectDll(pid, _dllPath, error))
         {
-            retryAfter.erase(pid);
+            _retryAfter.erase(pid);
             {
                 std::lock_guard<std::mutex> lock(_stateMutex);
                 if (std::find(_injected.begin(), _injected.end(), pid) == _injected.end())
@@ -158,7 +177,7 @@ void SeewoWatcher::Sweep()
         }
         else
         {
-            retryAfter[pid] = now + 2000;
+            _retryAfter[pid] = now + 2000;
             {
                 std::lock_guard<std::mutex> lock(_stateMutex);
                 if (std::find(_failed.begin(), _failed.end(), pid) == _failed.end())

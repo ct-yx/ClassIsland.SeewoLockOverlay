@@ -175,6 +175,7 @@ void OverlayGuard::Start()
     {
         _useTimer = false;
     }
+    _pumpWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     _pumpThread = std::thread(&OverlayGuard::PumpLoop, this);
     DWORD sessionId = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
@@ -206,6 +207,11 @@ void OverlayGuard::Stop()
     {
         CloseHandle(_pumpTimer);
         _pumpTimer = nullptr;
+    }
+    if (_pumpWake != nullptr)
+    {
+        CloseHandle(_pumpWake);
+        _pumpWake = nullptr;
     }
     if (_control != nullptr)
     {
@@ -257,7 +263,14 @@ void OverlayGuard::PumpLoop()
     {
         if (!_pumpRunning)
         {
-            Sleep(20);
+            if (_pumpWake != nullptr)
+            {
+                WaitForSingleObject(_pumpWake, 500);
+            }
+            else
+            {
+                Sleep(20);
+            }
             continue;
         }
 
@@ -272,7 +285,14 @@ void OverlayGuard::PumpLoop()
         }
 
         OnPump();
-        Sleep(kPumpIntervalMs);
+        if (_pumpWake != nullptr)
+        {
+            WaitForSingleObject(_pumpWake, kPumpIntervalMs);
+        }
+        else
+        {
+            Sleep(kPumpIntervalMs);
+        }
     }
 }
 
@@ -281,6 +301,11 @@ void OverlayGuard::StartPump()
     if (_pumpRunning.exchange(true))
     {
         return;
+    }
+
+    if (_pumpWake != nullptr)
+    {
+        SetEvent(_pumpWake);
     }
 
     if (_pumpTimer != nullptr && _useTimer)
@@ -304,6 +329,10 @@ void OverlayGuard::StopPump()
     if (_pumpTimer != nullptr)
     {
         CancelWaitableTimer(_pumpTimer);
+    }
+    if (_pumpWake != nullptr)
+    {
+        SetEvent(_pumpWake);
     }
 }
 
@@ -338,9 +367,11 @@ void OverlayGuard::ApplyFlagsLocked()
 
 void OverlayGuard::Enable(SuppressMode mode)
 {
+    bool changed = false;
     {
         std::lock_guard<std::mutex> lock(_mutex);
         const bool wasHide = _enabled && _mode == SuppressMode::Hide;
+        changed = !_enabled || _mode != mode;
         _mode = mode;
         _enabled = true;
         ApplyFlagsLocked();
@@ -352,15 +383,19 @@ void OverlayGuard::Enable(SuppressMode mode)
         SuppressLocked();
     }
     StartPump();
-    Log("enabled mode=%s", mode == SuppressMode::Hide ? "Hide" : "Untopmost");
+    if (changed)
+    {
+        Log("enabled mode=%s", mode == SuppressMode::Hide ? "Hide" : "Untopmost");
+    }
 }
 
 void OverlayGuard::SetMode(SuppressMode mode)
 {
     std::lock_guard<std::mutex> lock(_mutex);
     const bool wasHide = _mode == SuppressMode::Hide;
+    const bool changed = _mode != mode;
     _mode = mode;
-    if (!_enabled)
+    if (!_enabled || !changed)
     {
         return;
     }
@@ -376,8 +411,10 @@ void OverlayGuard::SetMode(SuppressMode mode)
 
 void OverlayGuard::Disable()
 {
+    bool wasEnabled = false;
     {
         std::lock_guard<std::mutex> lock(_mutex);
+        wasEnabled = _enabled;
         _enabled = false;
         if (_control != nullptr)
         {
@@ -389,7 +426,10 @@ void OverlayGuard::Disable()
         _hidden.clear();
     }
     StopPump();
-    Log("disabled");
+    if (wasEnabled)
+    {
+        Log("disabled");
+    }
 }
 
 void OverlayGuard::OnPump()

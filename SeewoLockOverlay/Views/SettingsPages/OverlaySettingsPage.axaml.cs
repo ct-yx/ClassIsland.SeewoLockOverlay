@@ -157,6 +157,7 @@ public partial class OverlaySettingsPage : SettingsPageBase
 
         var (_, message) = await Task.Run(HelperInstaller.StartTask);
         HelperText.Text = message;
+        RefreshStatus();
         RefreshDiagnostics();
     }
 
