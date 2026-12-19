@@ -56,10 +56,7 @@ public partial class OverlaySettingsPage : SettingsPageBase
         Plugin.SaveSettings();
 
         // 正在覆盖时立刻切换，不用等下一轮锁屏
-        if (Plugin.Overlay is { IsActive: true })
-        {
-            HelperClient.Enable(hide);
-        }
+        Plugin.Overlay?.UpdateMode(hide);
     }
 
     private void OnBurstKillChanged(object? sender, RoutedEventArgs e)
@@ -123,6 +120,7 @@ public partial class OverlaySettingsPage : SettingsPageBase
         }
 
         var lockWindow = SeewoLockDetector.FindLockWindow();
+        var helperStatusText = HelperClient.TryGetStatus(out var helperStatus) ? helperStatus : "无响应";
 
         DiagnosticsText.Text = string.Join(Environment.NewLine,
             $"进程架构   : {(Environment.Is64BitProcess ? "x64" : "x86")}",
@@ -131,6 +129,7 @@ public partial class OverlaySettingsPage : SettingsPageBase
             $"helper 安装: {HelperInstaller.InstalledExePath} [{(HelperInstaller.IsHelperPresent ? "有" : "缺")}]",
             $"计划任务   : {(HelperInstaller.IsTaskRegistered() ? "已注册" : "未注册")}",
             $"helper 在线: {(HelperClient.IsAlive() ? "是" : "否")}",
+            $"helper 状态: {helperStatusText}",
             $"锁屏窗口   : {(lockWindow != IntPtr.Zero ? $"0x{lockWindow.ToInt64():X}" : "无")}");
     }
 

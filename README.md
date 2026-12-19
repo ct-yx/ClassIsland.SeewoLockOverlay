@@ -24,16 +24,22 @@
 ## 架构
 
 ```
-ClassIsland（用户会话，标准权限）
-  └ SeewoLockOverlay 插件
+ClassIsland（用户会话，.NET 8，宿主提供运行时）
+  └ SeewoLockOverlay 插件（C#）
       ├ 每秒检测希沃锁屏窗口
       ├ 进入覆盖时给主界面提一次 topmost（之后不再动）
-      └ 通过命名管道通知 helper
+      └ 通过命名管道串行下发 ENABLE / MODE / DISABLE
 
-SeewoLockOverlay.Helper（同一用户会话，SYSTEM 权限）
-  ├ SetWinEventHook 订阅 SHOW / HIDE / REORDER
-  ├ 对目标窗口做幂等处理，事件 + 定时双驱动
-  └ 插件关闭时恢复原状
+SeewoLockOverlay.Helper（x86 原生 C++，无 .NET 依赖）
+  ├ Session 0 启动器 → 切换 SYSTEM 令牌到活动用户会话的 worker
+  ├ SetWinEventHook 订阅 SHOW / HIDE / REORDER + 7ms 高精度定时器幂等压制
+  ├ 只向拥有 Electron 顶层窗口的 x86 目标主进程注入 x86 DLL
+  └ 共享内存控制位 + 100ms 心跳；DISABLE / 退出 / 崩溃后 DLL 自动停止干预并恢复窗口
+
+SeewoLockOverlay.Injector.dll（x86 原生 C++，MinHook 静态编译）
+  ├ CreateWindowExW 子类化 + SetWindowPos / SetWindowLong / ShowWindow Hook
+  ├ SetWindowsHookExW / BlockInput Hook（仅 Hide 模式解除输入拦截）
+  └ 监控共享内存心跳；失效时恢复自己隐藏的窗口
 ```
 
 主界面全程只动一次，闪烁源不存在。
@@ -45,8 +51,9 @@ SeewoLockOverlay.Helper（同一用户会话，SYSTEM 权限）
 PatchGuard 判 `CRITICAL_STRUCTURE_CORRUPTION` 直接蓝屏。
 
 而驱动能解决的唯一问题是「绕过 UIPI 去操作别的进程窗口」，这一层用 SYSTEM 权限就够了。
-SYSTEM 通过**计划任务**（`/ru SYSTEM`）获得，不是 Windows 服务 ——
-服务跑在 Session 0，看不见用户桌面的窗口。
+SYSTEM 通过**计划任务**（`/ru SYSTEM`）获得，任务本身在 Session 0 启动，
+helper 再把 SYSTEM worker 拉起到活动控制台会话，因此能操作桌面窗口并与目标进程共享
+Session 1 的 `Local\` 命名对象。
 
 ## 安装
 
@@ -58,12 +65,12 @@ SYSTEM 通过**计划任务**（`/ru SYSTEM`）获得，不是 Windows 服务 �
 
 | 策略 | 说明 |
 |---|---|
-| 优先显示课表（默认） | 确保课表始终可见 |
-| 兼容模式 | 保留原有窗口层级，适用于特定环境 |
+| 优先显示课表（默认） | 目标窗口保留可见，清除其置顶，让课表浮在其上 |
+| 隐藏界面 | 隐藏目标全屏窗口并解除输入拦截，课表可见 |
 
 ## 已知限制
 
 - 多显示器：希沃为每屏创建一个锁屏窗口，主界面只在「窗口停靠显示器」那屏上。
 - 只在 Windows 上生效。
-- 覆盖层只做展示，键盘仍被希沃的钩子拦截。
-- helper 崩溃或被结束时，目标窗口会恢复原状，不会留下副作用。
+- 覆盖层只做展示，键盘仍被希沃的钩子拦截（隐藏界面模式除外）。
+- helper 崩溃或被结束时，心跳超时后目标窗口会恢复原状，不会留下副作用。

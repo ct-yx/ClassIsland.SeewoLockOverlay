@@ -53,6 +53,10 @@ internal static class HelperInstaller
             return (false, $"插件包内找不到 helper：{SourceExePath}");
         }
 
+        // 旧版 helper 可能仍在运行，先请它退出，避免文件被占用导致覆盖失败。
+        HelperClient.ShutdownHelper();
+        Thread.Sleep(150);
+
         try
         {
             Directory.CreateDirectory(InstallDirectory);
@@ -67,6 +71,12 @@ internal static class HelperInstaller
                     continue;
                 }
 
+                if (!name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
+                    !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 File.Copy(file, Path.Combine(InstallDirectory, name), true);
             }
         }
@@ -77,7 +87,8 @@ internal static class HelperInstaller
 
         var script = string.Join("\r\n",
             "@echo off",
-            $"schtasks /create /tn {TaskName} /tr {InstalledExePath} /sc onlogon /ru SYSTEM /rl HIGHEST /f",
+            "taskkill /F /IM SeewoLockOverlay.Helper.exe >nul 2>&1",
+            $"schtasks /create /tn {TaskName} /tr \"{InstalledExePath}\" /sc onlogon /ru SYSTEM /rl HIGHEST /f",
             $"schtasks /run /tn {TaskName}");
 
         var (code, _, stderr) = RunElevatedScript(script);
@@ -90,7 +101,8 @@ internal static class HelperInstaller
     {
         var script = string.Join("\r\n",
             "@echo off",
-            $"schtasks /end /tn {TaskName}",
+            $"schtasks /end /tn {TaskName} >nul 2>&1",
+            "taskkill /F /IM SeewoLockOverlay.Helper.exe >nul 2>&1",
             $"schtasks /delete /tn {TaskName} /f");
 
         var (code, _, stderr) = RunElevatedScript(script);
@@ -141,7 +153,10 @@ internal static class HelperInstaller
 
             var stdout = process.StandardOutput.ReadToEnd();
             var stderr = process.StandardError.ReadToEnd();
-            process.WaitForExit(8000);
+            if (!process.WaitForExit(8000))
+            {
+                return (-1, stdout, stderr + " 命令执行超时");
+            }
 
             return (process.ExitCode, stdout, stderr);
         }

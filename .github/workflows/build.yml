@@ -21,21 +21,33 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      # 原生注入模块用 MSVC 编译，插件的 BuildHelper target 会调 msbuild
+      # helper 与注入模块都是原生 x86 项目，由插件的 BuildHelper target 调用 msbuild
       - uses: microsoft/setup-msbuild@v2
 
-      # helper 是自包含单文件，由插件工程的 BuildHelper target 先 publish 到 bin/.../helper/
-      # CreateCipx 由 ClassIsland.PluginSdk 提供，构建成功后自动在 <项目目录>/cipx/ 下生成 .cipx 与 checksums.md
       - name: Build plugin
         run: dotnet build SeewoLockOverlay/SeewoLockOverlay.csproj -c Release
 
-      - name: Verify native module
+      - name: Verify native modules
         shell: pwsh
         run: |
-          Get-ChildItem SeewoLockOverlay/bin/Release/net8.0/helper | Select-Object Name,Length
-          if (-not (Test-Path SeewoLockOverlay/bin/Release/net8.0/helper/SeewoLockOverlay.Injector.dll)) {
-            throw "native module missing"
+          $helperDir = "SeewoLockOverlay/bin/Release/net8.0/helper"
+          Get-ChildItem $helperDir | Select-Object Name,Length
+          $expected = @{
+            "SeewoLockOverlay.Helper.exe" = 0x014C
+            "SeewoLockOverlay.Injector.dll" = 0x014C
           }
+          foreach ($name in $expected.Keys) {
+            $path = Join-Path $helperDir $name
+            if (-not (Test-Path $path)) { throw "missing $name" }
+            $bytes = [IO.File]::ReadAllBytes($path)
+            $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+            $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+            if ($machine -ne $expected[$name]) {
+              throw "$name machine=0x$($machine.ToString('X4')) expected x86 0x014C"
+            }
+          }
+          $dotnetArtifacts = Get-ChildItem $helperDir -File | Where-Object { $_.Name -match '\.(deps\.json|runtimeconfig\.json)$' }
+          if ($dotnetArtifacts) { throw "helper directory contains .NET runtime artifacts" }
 
       - uses: actions/upload-artifact@v4
         with:

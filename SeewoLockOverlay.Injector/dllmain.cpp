@@ -1,26 +1,16 @@
 // SeewoLockOverlay.Injector
 //
-// 注入到目标进程，把它的"控制台面"能力逐条拆掉，同时保持它自身的行为完全正常。
-//
-// 设计前提：
-//   目标进程由 guard 模块拉起（BootConfig.json 里 needGuard 为 true），
-//   杀掉必然被重新拉起。所以不杀它，让它活着、但什么也做不了。
-//   注入模块常驻进程内，进程重启后由 helper 重新注入，状态从共享内存读回。
-//
-// 稳定性约束（任何一条不满足都会让主程序崩）：
-//   1. 所有 hook 必须调用保存下来的原函数，绝不能调用同名 API —— 否则无限递归；
-//   2. 窗口过程里不能持锁回调原过程 —— 原过程可能同步发消息造成重入死锁，
-//      原过程指针一律用窗口属性存放；
-//   3. 共享内存读不到就当作全 0，任何失败路径都要能安全返回。
-//
-// 控制位（共享内存 Local\ClassIslandSeewoControl，DWORD）：
-//   bit0  隐藏顶层窗口
-//   bit1  解除输入拦截
-//   bit2  禁止置顶
+// 注入到 x86 目标进程，在控制位有效且心跳新鲜时执行窗口压制。
+// helper 停止刷新心跳、写入 0 或退出后，本模块自动停止干预并恢复自己隐藏的窗口。
 
 #include <windows.h>
-#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+#include <string>
 #include <mutex>
+#include <atomic>
+#include <cstdarg>
+#include <cstdio>
 
 #include "minhook/include/MinHook.h"
 
@@ -41,8 +31,15 @@ namespace
     SetWindowsHookExW_t g_setWindowsHookExW = nullptr;
     BlockInput_t g_blockInput = nullptr;
 
-    constexpr wchar_t kControlName[] = L"Local\\ClassIslandSeewoControl";
+    struct ControlBlock
+    {
+        volatile LONG flags;
+        volatile LONG heartbeat;
+    };
+
+    constexpr wchar_t kControlName[] = L"Local\\ClassIslandSeewoControlV2";
     constexpr wchar_t kOrigProcProp[] = L"CiSeewoOrigProc";
+    constexpr DWORD kHeartbeatTimeoutMs = 1500;
 
     constexpr DWORD kFlagHide = 0x01;
     constexpr DWORD kFlagDisarm = 0x02;
@@ -51,78 +48,139 @@ namespace
     constexpr int kWhKeyboardLl = 13;
     constexpr int kWhMouseLl = 14;
 
+    HMODULE g_module = nullptr;
     std::mutex g_attachMutex;
-
+    std::mutex g_logMutex;
+    std::mutex g_controlMutex;
+    std::mutex g_hiddenMutex;
+    std::atomic<ControlBlock*> g_control{ nullptr };
+    std::atomic<DWORD> g_nextOpenAttempt{ 0 };
     HANDLE g_controlMap = nullptr;
-    DWORD* g_controlView = nullptr;
-    DWORD g_nextOpenAttempt = 0;
+    std::unordered_set<HWND> g_hiddenWindows;
 
-    void Log(const char* text)
+    std::wstring GetLogPath()
     {
         wchar_t path[MAX_PATH];
-        if (GetTempPathW(MAX_PATH, path) == 0)
+        if (g_module != nullptr && GetModuleFileNameW(g_module, path, MAX_PATH) > 0)
+        {
+            wchar_t* slash = wcsrchr(path, L'\\');
+            if (slash != nullptr)
+            {
+                *(slash + 1) = L'\0';
+                return std::wstring(path) + L"injector.log";
+            }
+        }
+
+        if (GetTempPathW(MAX_PATH, path) > 0)
+        {
+            return std::wstring(path) + L"SeewoLockOverlay.Injector.log";
+        }
+        return L"";
+    }
+
+    void Log(const char* format, ...)
+    {
+        char message[512];
+        va_list args;
+        va_start(args, format);
+        vsnprintf(message, sizeof(message), format, args);
+        va_end(args);
+
+        char line[640];
+        snprintf(line, sizeof(line), "[%lu] %s\r\n", static_cast<unsigned long>(GetTickCount()), message);
+
+        std::lock_guard<std::mutex> lock(g_logMutex);
+        const std::wstring logPath = GetLogPath();
+        if (logPath.empty())
         {
             return;
         }
-
-        wcscat_s(path, L"SeewoLockOverlay.Injector.log");
-
-        const HANDLE file = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ,
-                                        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        HANDLE file = CreateFileW(logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                  nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE)
         {
             return;
         }
-
         DWORD written = 0;
-        WriteFile(file, text, static_cast<DWORD>(strlen(text)), &written, nullptr);
-        WriteFile(file, "\r\n", 2, &written, nullptr);
+        WriteFile(file, line, static_cast<DWORD>(strlen(line)), &written, nullptr);
         CloseHandle(file);
     }
 
-    /// 读控制位。任何失败都返回 0（等于不干预），绝不让调用方拿到坏指针。
-    DWORD Flags()
+    ControlBlock* EnsureControlView()
     {
-        if (g_controlView != nullptr)
+        ControlBlock* view = g_control.load(std::memory_order_acquire);
+        if (view != nullptr)
         {
-            return *g_controlView;
+            return view;
         }
 
         const DWORD now = GetTickCount();
-        if (now < g_nextOpenAttempt)
+        if (now < g_nextOpenAttempt.load(std::memory_order_acquire))
         {
-            return 0;
+            return nullptr;
         }
 
-        if (g_controlMap == nullptr)
+        std::lock_guard<std::mutex> lock(g_controlMutex);
+        view = g_control.load(std::memory_order_acquire);
+        if (view != nullptr)
         {
-            g_controlMap = OpenFileMappingW(FILE_MAP_READ, FALSE, kControlName);
-            if (g_controlMap == nullptr)
-            {
-                g_nextOpenAttempt = now + 1000;
-                return 0;
-            }
+            return view;
         }
 
-        g_controlView = static_cast<DWORD*>(
-            MapViewOfFile(g_controlMap, FILE_MAP_READ, 0, 0, sizeof(DWORD)));
-
-        if (g_controlView == nullptr)
+        if (now < g_nextOpenAttempt.load(std::memory_order_acquire))
         {
-            CloseHandle(g_controlMap);
-            g_controlMap = nullptr;
-            g_nextOpenAttempt = now + 1000;
-            return 0;
+            return nullptr;
         }
 
-        return *g_controlView;
+        HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, kControlName);
+        if (map == nullptr)
+        {
+            g_nextOpenAttempt.store(now + 1000, std::memory_order_release);
+            return nullptr;
+        }
+
+        view = static_cast<ControlBlock*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, sizeof(ControlBlock)));
+        if (view == nullptr)
+        {
+            CloseHandle(map);
+            g_nextOpenAttempt.store(now + 1000, std::memory_order_release);
+            return nullptr;
+        }
+
+        g_controlMap = map;
+        g_control.store(view, std::memory_order_release);
+        return view;
     }
 
-    bool Has(DWORD flag) { return (Flags() & flag) != 0; }
+    // 心跳不新鲜时返回 0，等同于 helper 已经不在控制。
+    DWORD ReadFlags()
+    {
+        ControlBlock* view = EnsureControlView();
+        if (view == nullptr)
+        {
+            return 0;
+        }
 
-    /// 只处理铺满整块显示器的顶层窗口。
-    /// 不加这个过滤，目标进程自己的设置页、托盘菜单、通知气泡都会被一起藏掉，
-    /// 从外部看就是"希沃坏了"。
+        const LONG flags = view->flags;
+        const LONG heartbeat = view->heartbeat;
+        if (flags == 0 || heartbeat == 0)
+        {
+            return 0;
+        }
+
+        const DWORD age = GetTickCount() - static_cast<DWORD>(heartbeat);
+        if (age > kHeartbeatTimeoutMs)
+        {
+            return 0;
+        }
+        return static_cast<DWORD>(flags);
+    }
+
+    bool Has(DWORD flag)
+    {
+        return (ReadFlags() & flag) != 0;
+    }
+
     bool IsFullscreenTopLevel(HWND hwnd)
     {
         if (hwnd == nullptr || !IsWindow(hwnd))
@@ -160,12 +218,42 @@ namespace
             && abs(rect.bottom - info.rcMonitor.bottom) <= tolerance;
     }
 
+    void RememberHidden(HWND hwnd)
+    {
+        std::lock_guard<std::mutex> lock(g_hiddenMutex);
+        g_hiddenWindows.insert(hwnd);
+    }
+
+    void ForgetHidden(HWND hwnd)
+    {
+        std::lock_guard<std::mutex> lock(g_hiddenMutex);
+        g_hiddenWindows.erase(hwnd);
+    }
+
+    size_t RestoreHidden()
+    {
+        std::vector<HWND> copy;
+        {
+            std::lock_guard<std::mutex> lock(g_hiddenMutex);
+            copy.assign(g_hiddenWindows.begin(), g_hiddenWindows.end());
+            g_hiddenWindows.clear();
+        }
+
+        size_t restored = 0;
+        for (HWND hwnd : copy)
+        {
+            if (IsWindow(hwnd) && g_showWindow != nullptr)
+            {
+                g_showWindow(hwnd, SW_SHOWNOACTIVATE);
+                ++restored;
+            }
+        }
+        return restored;
+    }
+
     LRESULT CALLBACK GuardProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     {
-        // 原过程指针存在窗口属性里，读它不需要锁，
-        // 也就不会出现"持锁回调原过程 → 原过程同步发消息 → 重入死锁"
         const auto original = reinterpret_cast<WNDPROC>(GetPropW(hwnd, kOrigProcProp));
-
         if (original == nullptr)
         {
             return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -173,7 +261,6 @@ namespace
 
         const LRESULT result = CallWindowProcW(original, hwnd, msg, wParam, lParam);
 
-        // 先让原过程（含第三方子类化）把话说完，再覆盖它写下的值
         if (msg == WM_WINDOWPOSCHANGING && lParam != 0 && Has(kFlagNoTopmost))
         {
             auto* pos = reinterpret_cast<WINDOWPOS*>(lParam);
@@ -183,15 +270,25 @@ namespace
             }
         }
 
-        if (msg == WM_SHOWWINDOW && wParam != FALSE && Has(kFlagHide)
-            && g_showWindow != nullptr && IsFullscreenTopLevel(hwnd))
+        if (msg == WM_SHOWWINDOW && IsFullscreenTopLevel(hwnd))
         {
-            g_showWindow(hwnd, SW_HIDE);
+            if (wParam != FALSE && Has(kFlagHide) && g_showWindow != nullptr)
+            {
+                g_showWindow(hwnd, SW_HIDE);
+                RememberHidden(hwnd);
+            }
+            else if (wParam == FALSE && Has(kFlagHide))
+            {
+                // helper 也会直接隐藏窗口；收到隐藏通知时一并记账，
+                // 这样 helper 异常退出后心跳失效仍能恢复。
+                RememberHidden(hwnd);
+            }
         }
 
         if (msg == WM_NCDESTROY)
         {
             RemovePropW(hwnd, kOrigProcProp);
+            ForgetHidden(hwnd);
         }
 
         return result;
@@ -215,6 +312,10 @@ namespace
         }
 
         std::lock_guard<std::mutex> lock(g_attachMutex);
+        if (GetPropW(hwnd, kOrigProcProp) != nullptr)
+        {
+            return;
+        }
 
         const auto original = reinterpret_cast<WNDPROC>(
             SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(GuardProc)));
@@ -229,7 +330,6 @@ namespace
                                      DWORD style, int x, int y, int width, int height,
                                      HWND parent, HMENU menu, HINSTANCE instance, LPVOID param)
     {
-        // 创建时就把置顶位摘掉，窗口一出生就没有抢层级的资格
         if (Has(kFlagNoTopmost))
         {
             exStyle &= ~WS_EX_TOPMOST;
@@ -247,7 +347,6 @@ namespace
         {
             insertAfter = HWND_NOTOPMOST;
         }
-
         return g_setWindowPos(hwnd, insertAfter, x, y, cx, cy, flags);
     }
 
@@ -256,9 +355,8 @@ namespace
         if (cmd != SW_HIDE && Has(kFlagHide) && IsFullscreenTopLevel(hwnd))
         {
             cmd = SW_HIDE;
+            RememberHidden(hwnd);
         }
-
-        // 必须走保存下来的原函数，否则这里会递归回自己
         return g_showWindow(hwnd, cmd);
     }
 
@@ -268,20 +366,15 @@ namespace
         {
             value &= ~static_cast<LONG_PTR>(WS_EX_TOPMOST);
         }
-
         return g_setWindowLongPtrW(hwnd, index, value);
     }
 
-    /// 低级钩子一律不挂：键盘、鼠标不再被目标进程截走。
     HHOOK WINAPI Hook_SetWindowsHookExW(int idHook, HOOKPROC proc, HINSTANCE module, DWORD threadId)
     {
         if (Has(kFlagDisarm) && (idHook == kWhKeyboardLl || idHook == kWhMouseLl))
         {
-            // 返回非空伪句柄：调用方看到"成功"，不会记错误日志，
-            // 后续 UnhookWindowsHookEx 失败也无害。
             return reinterpret_cast<HHOOK>(static_cast<INT_PTR>(1));
         }
-
         return g_setWindowsHookExW(idHook, proc, module, threadId);
     }
 
@@ -291,8 +384,17 @@ namespace
         {
             return TRUE;
         }
-
         return g_blockInput(block);
+    }
+
+    BOOL CALLBACK HideExistingProc(HWND hwnd, LPARAM)
+    {
+        if (IsWindowVisible(hwnd) && IsFullscreenTopLevel(hwnd))
+        {
+            g_showWindow(hwnd, SW_HIDE);
+            RememberHidden(hwnd);
+        }
+        return TRUE;
     }
 
     void HideExisting()
@@ -302,24 +404,42 @@ namespace
             return;
         }
 
-        EnumWindows([](HWND hwnd, LPARAM) -> BOOL
-        {
-            if (IsWindowVisible(hwnd) && IsFullscreenTopLevel(hwnd))
-            {
-                g_showWindow(hwnd, SW_HIDE);
-            }
+        EnumWindows(HideExistingProc, 0);
+    }
 
-            return TRUE;
-        }, 0);
+    BOOL CALLBACK AttachExistingProc(HWND hwnd, LPARAM)
+    {
+        Attach(hwnd);
+        return TRUE;
+    }
+
+    DWORD WINAPI MonitorThread(LPVOID)
+    {
+        bool wasHide = false;
+        while (true)
+        {
+            const bool hide = Has(kFlagHide);
+            if (hide != wasHide)
+            {
+                wasHide = hide;
+                if (hide)
+                {
+                    Log("hide enabled");
+                    HideExisting();
+                }
+                else
+                {
+                    const size_t restored = RestoreHidden();
+                    Log("hide cleared, restored=%zu", restored);
+                }
+            }
+            Sleep(50);
+        }
     }
 
     DWORD WINAPI InitThread(LPVOID)
     {
-        EnumWindows([](HWND hwnd, LPARAM) -> BOOL
-        {
-            Attach(hwnd);
-            return TRUE;
-        }, 0);
+        EnumWindows(AttachExistingProc, 0);
 
         if (MH_Initialize() != MH_OK)
         {
@@ -341,20 +461,26 @@ namespace
             LPVOID* target;
         };
 
+#ifdef _WIN64
+        constexpr const char* kSetWindowLongName = "SetWindowLongPtrW";
+#else
+        constexpr const char* kSetWindowLongName = "SetWindowLongW";
+#endif
+
         const HookSpec specs[] =
         {
-            {"CreateWindowExW", reinterpret_cast<LPVOID>(&Hook_CreateWindowExW),
-             reinterpret_cast<LPVOID*>(&g_createWindowExW)},
-            {"SetWindowPos", reinterpret_cast<LPVOID>(&Hook_SetWindowPos),
-             reinterpret_cast<LPVOID*>(&g_setWindowPos)},
-            {"SetWindowLongPtrW", reinterpret_cast<LPVOID>(&Hook_SetWindowLongPtrW),
-             reinterpret_cast<LPVOID*>(&g_setWindowLongPtrW)},
-            {"ShowWindow", reinterpret_cast<LPVOID>(&Hook_ShowWindow),
-             reinterpret_cast<LPVOID*>(&g_showWindow)},
-            {"SetWindowsHookExW", reinterpret_cast<LPVOID>(&Hook_SetWindowsHookExW),
-             reinterpret_cast<LPVOID*>(&g_setWindowsHookExW)},
-            {"BlockInput", reinterpret_cast<LPVOID>(&Hook_BlockInput),
-             reinterpret_cast<LPVOID*>(&g_blockInput)},
+            { "CreateWindowExW", reinterpret_cast<LPVOID>(&Hook_CreateWindowExW),
+              reinterpret_cast<LPVOID*>(&g_createWindowExW) },
+            { "SetWindowPos", reinterpret_cast<LPVOID>(&Hook_SetWindowPos),
+              reinterpret_cast<LPVOID*>(&g_setWindowPos) },
+            { kSetWindowLongName, reinterpret_cast<LPVOID>(&Hook_SetWindowLongPtrW),
+              reinterpret_cast<LPVOID*>(&g_setWindowLongPtrW) },
+            { "ShowWindow", reinterpret_cast<LPVOID>(&Hook_ShowWindow),
+              reinterpret_cast<LPVOID*>(&g_showWindow) },
+            { "SetWindowsHookExW", reinterpret_cast<LPVOID>(&Hook_SetWindowsHookExW),
+              reinterpret_cast<LPVOID*>(&g_setWindowsHookExW) },
+            { "BlockInput", reinterpret_cast<LPVOID>(&Hook_BlockInput),
+              reinterpret_cast<LPVOID*>(&g_blockInput) },
         };
 
         for (const auto& spec : specs)
@@ -362,21 +488,22 @@ namespace
             const auto address = GetProcAddress(user32, spec.name);
             if (address == nullptr)
             {
+                Log("hook target not found");
                 continue;
             }
 
-            if (MH_CreateHook(reinterpret_cast<LPVOID>(address), spec.detour, spec.target) != MH_OK)
+            const MH_STATUS createStatus = MH_CreateHook(reinterpret_cast<LPVOID>(address), spec.detour, spec.target);
+            if (createStatus != MH_OK)
             {
-                Log(spec.name);
+                Log("MH_CreateHook failed status=%d", static_cast<int>(createStatus));
             }
         }
 
         const MH_STATUS status = MH_EnableHook(MH_ALL_HOOKS);
         Log(status == MH_OK ? "hooks enabled" : "MH_EnableHook failed");
 
-        // 注入发生在窗口创建之后时，这里补一刀
         HideExisting();
-
+        CloseHandle(CreateThread(nullptr, 0, MonitorThread, nullptr, 0, nullptr));
         return 0;
     }
 }
@@ -385,10 +512,9 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH)
     {
+        g_module = instance;
         DisableThreadLibraryCalls(instance);
-        // 不能在 DllMain 里做 hook：会撞 loader lock
         CloseHandle(CreateThread(nullptr, 0, InitThread, nullptr, 0, nullptr));
     }
-
     return TRUE;
 }

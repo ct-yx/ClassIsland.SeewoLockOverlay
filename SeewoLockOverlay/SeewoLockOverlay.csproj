@@ -31,17 +31,12 @@
   </ItemGroup>
 
   <!--
-    helper 是 net8.0-windows 且自包含，不能直接 ProjectReference（TFM 不兼容）。
-    这里 publish 到本项目的 bin/.../helper/，随 cipx 一起打包。
+    helper 与注入模块都是纯原生 x86 项目，由 CI 的 msbuild 编译到 helper/ 目录。
+    不依赖机器上的 x86 .NET 运行时。
   -->
-  <Target Name="BuildHelper" BeforeTargets="Build">
-    <MSBuild Projects="$(MSBuildThisFileDirectory)..\SeewoLockOverlay.Helper\SeewoLockOverlay.Helper.csproj"
-             Targets="Restore;Publish"
-             Properties="Configuration=$(Configuration);RuntimeIdentifier=win-x64;SelfContained=false;PublishSingleFile=true;PublishDir=$(MSBuildThisFileDirectory)bin\$(Configuration)\net8.0\helper\" />
-
-    <!-- 原生注入模块：只有 Windows 上有 MSVC 工具链 -->
-    <Exec Condition="'$(OS)' == 'Windows_NT'"
-          Command="msbuild &quot;$(MSBuildThisFileDirectory)..\SeewoLockOverlay.Injector\SeewoLockOverlay.Injector.vcxproj&quot; /p:Configuration=$(Configuration) /p:Platform=x64 /p:OutDir=$(MSBuildThisFileDirectory)bin\$(Configuration)\net8.0\helper\ /v:minimal" />
+  <Target Name="BuildHelper" BeforeTargets="Build" Condition="'$(OS)' == 'Windows_NT'">
+    <Exec Command="msbuild &quot;$(MSBuildThisFileDirectory)..\SeewoLockOverlay.Helper\SeewoLockOverlay.Helper.vcxproj&quot; /p:Configuration=$(Configuration) /p:Platform=Win32 /p:OutDir=$(MSBuildThisFileDirectory)bin\$(Configuration)\net8.0\helper\ /v:minimal" />
+    <Exec Command="msbuild &quot;$(MSBuildThisFileDirectory)..\SeewoLockOverlay.Injector\SeewoLockOverlay.Injector.vcxproj&quot; /p:Configuration=$(Configuration) /p:Platform=Win32 /p:OutDir=$(MSBuildThisFileDirectory)bin\$(Configuration)\net8.0\helper\ /v:minimal" />
   </Target>
 
 </Project>
