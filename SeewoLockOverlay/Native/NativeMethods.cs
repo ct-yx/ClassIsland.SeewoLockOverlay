@@ -19,12 +19,6 @@ internal static class NativeMethods
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOACTIVATE = 0x0010;
-    public const int SW_HIDE = 0;
-    public const int SW_SHOWNOACTIVATE = 4;
-
-    public const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002;
-    public const uint TIMER_ALL_ACCESS = 0x1F0003;
-    public const uint WAIT_OBJECT_0 = 0x00000000;
 
     public const uint MONITOR_DEFAULTTONEAREST = 2;
 
@@ -83,12 +77,6 @@ internal static class NativeMethods
     public static extern bool IsWindowVisible(IntPtr hWnd);
 
     [DllImport("user32.dll")]
-    public static extern bool IsWindow(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-    [DllImport("user32.dll")]
     public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
 
     [DllImport("user32.dll")]
@@ -117,21 +105,6 @@ internal static class NativeMethods
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr GetModuleHandle(string? lpModuleName);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern IntPtr CreateWaitableTimerExW(IntPtr lpTimerAttributes, IntPtr lpTimerName, uint dwFlags, uint dwDesiredAccess);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern bool SetWaitableTimer(IntPtr hTimer, ref long lpDueTime, int lPeriod, IntPtr pfnCompletionRoutine, IntPtr lpArgToCompletionRoutine, bool fResume);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern bool CancelWaitableTimer(IntPtr hTimer);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern bool CloseHandle(IntPtr hObject);
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);

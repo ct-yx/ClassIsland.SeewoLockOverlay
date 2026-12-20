@@ -6,12 +6,13 @@ namespace SeewoLockOverlay.Services;
 /// <summary>
 /// 覆盖模式控制器。
 /// 主界面只在进入时提一次 topmost；helper 指令由单一后台线程串行同步。
-/// helper / 注入 / DLL Hook 全部不可用时，启用插件进程内的 7ms 直接压制兜底。
+/// helper / 注入 / DLL Hook 全部不可用时，启用插件进程内的 7ms 主窗口置顶兜底（1.0 思路）。
 /// 退出时即使有迟到的 ENABLE，也会按最新目标状态补发 DISABLE 直到 helper 确认。
 /// </summary>
 internal sealed class OverlayService : IDisposable
 {
     private readonly DispatcherTimer _detectTimer;
+    private readonly MainWindowKeeper _fallbackKeeper;
     private readonly object _lockKey = new();
     private readonly object _gate = new();
     private readonly AutoResetEvent _wake = new(false);
@@ -25,7 +26,6 @@ internal sealed class OverlayService : IDisposable
     private bool _stop;
     private volatile bool _helperConnected;
     private volatile bool _nativeHealthy;
-    private DirectSuppressor? _fallback;
     private volatile bool _fallbackActive;
     private long _activeSince;
     private bool _wasTopmostBefore;
@@ -46,6 +46,7 @@ internal sealed class OverlayService : IDisposable
     {
         _detectTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _detectTimer.Tick += (_, _) => Poll();
+        _fallbackKeeper = new MainWindowKeeper(MainWindowBridge.GetHandle);
     }
 
     public void Start()
@@ -126,15 +127,8 @@ internal sealed class OverlayService : IDisposable
             if (!_nativeHealthy && !_fallbackActive &&
                 Environment.TickCount64 - _activeSince >= 1500)
             {
-                bool hide;
-                lock (_gate)
-                {
-                    hide = _hideMode;
-                }
-                var fallback = new DirectSuppressor();
-                _fallback = fallback;
                 _fallbackActive = true;
-                fallback.Start(hide);
+                _fallbackKeeper.Start();
             }
             else if (_nativeHealthy && _fallbackActive)
             {
@@ -243,17 +237,14 @@ internal sealed class OverlayService : IDisposable
 
         if (active)
         {
-            _fallback?.SetMode(hideLockScreen);
             _wake.Set();
         }
     }
 
     private void StopFallback()
     {
-        var fallback = _fallback;
-        _fallback = null;
+        _fallbackKeeper.Stop();
         _fallbackActive = false;
-        fallback?.Stop();
     }
 
     private static bool QueryNativeHealthy()
