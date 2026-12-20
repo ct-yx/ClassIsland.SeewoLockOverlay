@@ -4,8 +4,8 @@
 #include "SeewoKiller.h"
 
 // helper 侧只负责控制位与心跳，不再直接操作目标窗口。
-// 窗口压制全部由注入到目标进程内的 DLL 完成；DLL 内部 Hook 链失效时，
-// 由 DLL 自己的 7ms 回退循环直接调整目标窗口。
+// 窗口压制由注入到目标进程内的 DLL Hook 完成；Hook 链失效时，
+// 由插件进程内的 7ms 主窗口置顶兜底接管。
 class OverlayGuard
 {
 public:

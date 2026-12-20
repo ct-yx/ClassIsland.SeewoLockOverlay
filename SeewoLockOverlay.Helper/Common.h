@@ -36,7 +36,7 @@ struct ControlBlock
 {
     volatile LONG flags;
     volatile LONG heartbeat;
-    // DLL 写入：表明已挂接、Hook 链状态或内部 7ms 回退状态。
+    // DLL 写入：表明已挂接以及 Hook 链是否就绪。
     volatile LONG dllStatus;
     volatile LONG reserved;
 };

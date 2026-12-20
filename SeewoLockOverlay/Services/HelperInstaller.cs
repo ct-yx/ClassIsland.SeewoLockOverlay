@@ -254,8 +254,11 @@ internal static class HelperInstaller
 
         try
         {
+            // 日志路径用 %~dp0 由 cmd 在运行时展开，bat 内容保持纯 ASCII；
+            // 避免用户名含中文时 ASCII 编码把临时路径写成问号。
+            var logName = Path.GetFileName(log);
             var batch = "@echo off\r\n" +
-                        "(\r\n" + script + "\r\n) > \"" + log + "\" 2>&1\r\n" +
+                        "(\r\n" + script + "\r\n) > \"%~dp0" + logName + "\" 2>&1\r\n" +
                         "exit /b %ERRORLEVEL%\r\n";
             File.WriteAllText(bat, batch, Encoding.ASCII);
 
