@@ -3,6 +3,9 @@
 #include "Common.h"
 #include "SeewoKiller.h"
 
+// helper 侧只负责控制位与心跳，不再直接操作目标窗口。
+// 窗口压制全部由注入到目标进程内的 DLL 完成；DLL 内部 Hook 链失效时，
+// 由 DLL 自己的 7ms 回退循环直接调整目标窗口。
 class OverlayGuard
 {
 public:
@@ -14,47 +17,27 @@ public:
 
     std::string HandleCommand(const std::string& command, SeewoKiller& killer);
     std::string Status();
-    void OnWinEvent(HWND hwnd, DWORD eventType, LONG idObject);
 
 private:
-    void MessageLoop();
-    void PumpLoop();
     void Enable(SuppressMode mode);
     void SetMode(SuppressMode mode);
     void Disable();
-    void StartPump();
-    void StopPump();
-    void OnPump();
+    void StartHeartbeat();
+    void StopHeartbeat();
+    void HeartbeatLoop();
     void ApplyFlagsLocked();
     void TouchHeartbeatLocked(bool force);
-    void RefreshTrackedLocked(bool force);
-    void SuppressLocked();
-    void HideWindowLocked(HWND hwnd);
-    void RestoreHiddenLocked();
-    static void ClearTopmostFlag(HWND hwnd);
-    static void DropTopmost(HWND hwnd);
 
     std::mutex _mutex;
     std::atomic<bool> _enabled{ false };
     SuppressMode _mode = SuppressMode::Untopmost;
-    std::vector<HWND> _tracked;
-    std::vector<HWND> _hidden;
 
-    std::thread _loopThread;
-    std::thread _pumpThread;
-    std::atomic<bool> _pumpRunning{ false };
-    std::atomic<bool> _useTimer{ true };
+    std::thread _heartbeatThread;
+    std::atomic<bool> _heartbeatRunning{ false };
     std::atomic<bool> _stop{ false };
-    HANDLE _pumpTimer = nullptr;
-    HANDLE _pumpWake = nullptr;
-    HANDLE _loopReady = nullptr;
-    DWORD _loopThreadId = 0;
-    HWINEVENTHOOK _hook = nullptr;
+    HANDLE _heartbeatWake = nullptr;
 
     HANDLE _controlMap = nullptr;
     ControlBlock* _control = nullptr;
     ULONGLONG _lastHeartbeatTick = 0;
-    ULONGLONG _lastEventTick = 0;
-    bool _needRescan = false;
-    int _pumpTicks = 0;
 };

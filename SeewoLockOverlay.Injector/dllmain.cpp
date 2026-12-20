@@ -1,7 +1,9 @@
 // SeewoLockOverlay.Injector
 //
-// 注入到 x86 目标进程，在控制位有效且心跳新鲜时执行窗口压制。
-// helper 停止刷新心跳、写入 0 或退出后，本模块自动停止干预并恢复自己隐藏的窗口。
+// 注入到 x86 目标进程：
+//   1. 主链路：MinHook + 窗口子类化，从源头压制目标窗口；
+//   2. 内部回退：只有 Hook 链不可用时，才在目标进程内部以 7ms 循环直接调整目标窗口。
+// 外部 helper 只写控制位与心跳，不再直接操作窗口。
 
 #include <windows.h>
 #include <unordered_set>
@@ -35,15 +37,22 @@ namespace
     {
         volatile LONG flags;
         volatile LONG heartbeat;
+        volatile LONG dllStatus;
+        volatile LONG reserved;
     };
 
     constexpr wchar_t kControlName[] = L"Local\\ClassIslandSeewoControlV2";
     constexpr wchar_t kOrigProcProp[] = L"CiSeewoOrigProc";
     constexpr DWORD kHeartbeatTimeoutMs = 1500;
+    constexpr int kFallbackIntervalMs = 7;
 
     constexpr DWORD kFlagHide = 0x01;
     constexpr DWORD kFlagDisarm = 0x02;
     constexpr DWORD kFlagNoTopmost = 0x04;
+
+    constexpr LONG kDllStatusAttached = 0x01;
+    constexpr LONG kDllStatusHooksOk = 0x02;
+    constexpr LONG kDllStatusFallback = 0x04;
 
     constexpr int kWhKeyboardLl = 13;
     constexpr int kWhMouseLl = 14;
@@ -55,6 +64,8 @@ namespace
     std::mutex g_hiddenMutex;
     std::atomic<ControlBlock*> g_control{ nullptr };
     std::atomic<DWORD> g_nextOpenAttempt{ 0 };
+    std::atomic<bool> g_canWriteStatus{ false };
+    std::atomic<bool> g_hooksOk{ false };
     HANDLE g_controlMap = nullptr;
     std::unordered_set<HWND> g_hiddenWindows;
 
@@ -132,14 +143,20 @@ namespace
             return nullptr;
         }
 
-        HANDLE map = OpenFileMappingW(FILE_MAP_READ, FALSE, kControlName);
+        DWORD access = FILE_MAP_READ | FILE_MAP_WRITE;
+        HANDLE map = OpenFileMappingW(access, FALSE, kControlName);
+        if (map == nullptr)
+        {
+            access = FILE_MAP_READ;
+            map = OpenFileMappingW(access, FALSE, kControlName);
+        }
         if (map == nullptr)
         {
             g_nextOpenAttempt.store(now + 1000, std::memory_order_release);
             return nullptr;
         }
 
-        view = static_cast<ControlBlock*>(MapViewOfFile(map, FILE_MAP_READ, 0, 0, sizeof(ControlBlock)));
+        view = static_cast<ControlBlock*>(MapViewOfFile(map, access, 0, 0, sizeof(ControlBlock)));
         if (view == nullptr)
         {
             CloseHandle(map);
@@ -147,12 +164,12 @@ namespace
             return nullptr;
         }
 
+        g_canWriteStatus.store((access & FILE_MAP_WRITE) != 0, std::memory_order_release);
         g_controlMap = map;
         g_control.store(view, std::memory_order_release);
         return view;
     }
 
-    // 心跳不新鲜时返回 0，等同于 helper 已经不在控制。
     DWORD ReadFlags()
     {
         ControlBlock* view = EnsureControlView();
@@ -181,9 +198,29 @@ namespace
         return (ReadFlags() & flag) != 0;
     }
 
+    void UpdateDllStatus()
+    {
+        ControlBlock* view = EnsureControlView();
+        if (view == nullptr || !g_canWriteStatus.load(std::memory_order_acquire))
+        {
+            return;
+        }
+
+        const LONG status = kDllStatusAttached |
+                            (g_hooksOk.load(std::memory_order_acquire) ? kDllStatusHooksOk : kDllStatusFallback);
+        InterlockedExchange(&view->dllStatus, status);
+    }
+
     bool IsFullscreenTopLevel(HWND hwnd)
     {
         if (hwnd == nullptr || !IsWindow(hwnd))
+        {
+            return false;
+        }
+
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid != GetCurrentProcessId())
         {
             return false;
         }
@@ -242,13 +279,104 @@ namespace
         size_t restored = 0;
         for (HWND hwnd : copy)
         {
-            if (IsWindow(hwnd) && g_showWindow != nullptr)
+            if (IsWindow(hwnd))
             {
-                g_showWindow(hwnd, SW_SHOWNOACTIVATE);
+                if (g_showWindow != nullptr)
+                {
+                    g_showWindow(hwnd, SW_SHOWNOACTIVATE);
+                }
+                else
+                {
+                    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                }
                 ++restored;
             }
         }
         return restored;
+    }
+
+    void DropTopmostDirect(HWND hwnd)
+    {
+        if (hwnd == nullptr || !IsWindow(hwnd))
+        {
+            return;
+        }
+
+        const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if ((exStyle & WS_EX_TOPMOST) == 0)
+        {
+            return;
+        }
+
+        const LONG_PTR newStyle = exStyle & ~static_cast<LONG_PTR>(WS_EX_TOPMOST);
+        if (g_setWindowLongPtrW != nullptr)
+        {
+            g_setWindowLongPtrW(hwnd, GWL_EXSTYLE, newStyle);
+        }
+        else
+        {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, newStyle);
+        }
+
+        if (g_setWindowPos != nullptr)
+        {
+            g_setWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        else
+        {
+            SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
+    void HideWindowDirect(HWND hwnd)
+    {
+        if (!IsFullscreenTopLevel(hwnd))
+        {
+            return;
+        }
+
+        DropTopmostDirect(hwnd);
+        if (g_showWindow != nullptr)
+        {
+            g_showWindow(hwnd, SW_HIDE);
+        }
+        else
+        {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+        RememberHidden(hwnd);
+    }
+
+    BOOL CALLBACK HideExistingProc(HWND hwnd, LPARAM)
+    {
+        if (IsWindowVisible(hwnd) && IsFullscreenTopLevel(hwnd))
+        {
+            HideWindowDirect(hwnd);
+        }
+        return TRUE;
+    }
+
+    void HideExisting()
+    {
+        if (!Has(kFlagHide))
+        {
+            return;
+        }
+        EnumWindows(HideExistingProc, 0);
+    }
+
+    BOOL CALLBACK ClearTopmostProc(HWND hwnd, LPARAM)
+    {
+        if (IsFullscreenTopLevel(hwnd))
+        {
+            DropTopmostDirect(hwnd);
+        }
+        return TRUE;
+    }
+
+    void ClearTopmostExisting()
+    {
+        EnumWindows(ClearTopmostProc, 0);
     }
 
     LRESULT CALLBACK GuardProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -272,15 +400,21 @@ namespace
 
         if (msg == WM_SHOWWINDOW && IsFullscreenTopLevel(hwnd))
         {
-            if (wParam != FALSE && Has(kFlagHide) && g_showWindow != nullptr)
+            if (wParam != FALSE && Has(kFlagHide))
             {
-                g_showWindow(hwnd, SW_HIDE);
+                DropTopmostDirect(hwnd);
+                if (g_showWindow != nullptr)
+                {
+                    g_showWindow(hwnd, SW_HIDE);
+                }
+                else
+                {
+                    ShowWindow(hwnd, SW_HIDE);
+                }
                 RememberHidden(hwnd);
             }
             else if (wParam == FALSE && Has(kFlagHide))
             {
-                // helper 也会直接隐藏窗口；收到隐藏通知时一并记账，
-                // 这样 helper 异常退出后心跳失效仍能恢复。
                 RememberHidden(hwnd);
             }
         }
@@ -354,6 +488,7 @@ namespace
     {
         if (cmd != SW_HIDE && Has(kFlagHide) && IsFullscreenTopLevel(hwnd))
         {
+            DropTopmostDirect(hwnd);
             cmd = SW_HIDE;
             RememberHidden(hwnd);
         }
@@ -387,26 +522,6 @@ namespace
         return g_blockInput(block);
     }
 
-    BOOL CALLBACK HideExistingProc(HWND hwnd, LPARAM)
-    {
-        if (IsWindowVisible(hwnd) && IsFullscreenTopLevel(hwnd))
-        {
-            g_showWindow(hwnd, SW_HIDE);
-            RememberHidden(hwnd);
-        }
-        return TRUE;
-    }
-
-    void HideExisting()
-    {
-        if (g_showWindow == nullptr || !Has(kFlagHide))
-        {
-            return;
-        }
-
-        EnumWindows(HideExistingProc, 0);
-    }
-
     BOOL CALLBACK AttachExistingProc(HWND hwnd, LPARAM)
     {
         Attach(hwnd);
@@ -415,10 +530,30 @@ namespace
 
     DWORD WINAPI MonitorThread(LPVOID)
     {
+        HANDLE timer = nullptr;
+        if (!g_hooksOk.load(std::memory_order_acquire))
+        {
+            timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+            if (timer != nullptr)
+            {
+                LARGE_INTEGER due;
+                due.QuadPart = -static_cast<LONGLONG>(kFallbackIntervalMs) * 10000LL;
+                if (!SetWaitableTimer(timer, &due, kFallbackIntervalMs, nullptr, nullptr, FALSE))
+                {
+                    CloseHandle(timer);
+                    timer = nullptr;
+                }
+            }
+        }
+
         bool wasHide = false;
         while (true)
         {
-            const bool hide = Has(kFlagHide);
+            const DWORD flags = ReadFlags();
+            const bool active = flags != 0;
+            const bool hide = active && (flags & kFlagHide) != 0;
+            const bool hooksOk = g_hooksOk.load(std::memory_order_acquire);
+
             if (hide != wasHide)
             {
                 wasHide = hide;
@@ -433,7 +568,36 @@ namespace
                     Log("hide cleared, restored=%zu", restored);
                 }
             }
-            Sleep(50);
+
+            if (!hooksOk)
+            {
+                if (hide)
+                {
+                    HideExisting();
+                }
+                else if (active && (flags & kFlagNoTopmost) != 0)
+                {
+                    ClearTopmostExisting();
+                }
+            }
+
+            UpdateDllStatus();
+
+            if (!hooksOk)
+            {
+                if (timer != nullptr)
+                {
+                    WaitForSingleObject(timer, INFINITE);
+                }
+                else
+                {
+                    Sleep(kFallbackIntervalMs);
+                }
+            }
+            else
+            {
+                Sleep(50);
+            }
         }
     }
 
@@ -441,68 +605,85 @@ namespace
     {
         EnumWindows(AttachExistingProc, 0);
 
-        if (MH_Initialize() != MH_OK)
+        bool hooksOk = MH_Initialize() == MH_OK;
+        if (!hooksOk)
         {
             Log("MH_Initialize failed");
-            return 0;
         }
-
-        const HMODULE user32 = GetModuleHandleW(L"user32.dll");
-        if (user32 == nullptr)
+        else
         {
-            Log("user32 not found");
-            return 0;
-        }
-
-        struct HookSpec
-        {
-            const char* name;
-            LPVOID detour;
-            LPVOID* target;
-        };
+            const HMODULE user32 = GetModuleHandleW(L"user32.dll");
+            if (user32 == nullptr)
+            {
+                hooksOk = false;
+                Log("user32 not found");
+            }
+            else
+            {
+                struct HookSpec
+                {
+                    const char* name;
+                    LPVOID detour;
+                    LPVOID* target;
+                };
 
 #ifdef _WIN64
-        constexpr const char* kSetWindowLongName = "SetWindowLongPtrW";
+                constexpr const char* kSetWindowLongName = "SetWindowLongPtrW";
 #else
-        constexpr const char* kSetWindowLongName = "SetWindowLongW";
+                constexpr const char* kSetWindowLongName = "SetWindowLongW";
 #endif
 
-        const HookSpec specs[] =
-        {
-            { "CreateWindowExW", reinterpret_cast<LPVOID>(&Hook_CreateWindowExW),
-              reinterpret_cast<LPVOID*>(&g_createWindowExW) },
-            { "SetWindowPos", reinterpret_cast<LPVOID>(&Hook_SetWindowPos),
-              reinterpret_cast<LPVOID*>(&g_setWindowPos) },
-            { kSetWindowLongName, reinterpret_cast<LPVOID>(&Hook_SetWindowLongPtrW),
-              reinterpret_cast<LPVOID*>(&g_setWindowLongPtrW) },
-            { "ShowWindow", reinterpret_cast<LPVOID>(&Hook_ShowWindow),
-              reinterpret_cast<LPVOID*>(&g_showWindow) },
-            { "SetWindowsHookExW", reinterpret_cast<LPVOID>(&Hook_SetWindowsHookExW),
-              reinterpret_cast<LPVOID*>(&g_setWindowsHookExW) },
-            { "BlockInput", reinterpret_cast<LPVOID>(&Hook_BlockInput),
-              reinterpret_cast<LPVOID*>(&g_blockInput) },
-        };
+                const HookSpec specs[] =
+                {
+                    { "CreateWindowExW", reinterpret_cast<LPVOID>(&Hook_CreateWindowExW),
+                      reinterpret_cast<LPVOID*>(&g_createWindowExW) },
+                    { "SetWindowPos", reinterpret_cast<LPVOID>(&Hook_SetWindowPos),
+                      reinterpret_cast<LPVOID*>(&g_setWindowPos) },
+                    { kSetWindowLongName, reinterpret_cast<LPVOID>(&Hook_SetWindowLongPtrW),
+                      reinterpret_cast<LPVOID*>(&g_setWindowLongPtrW) },
+                    { "ShowWindow", reinterpret_cast<LPVOID>(&Hook_ShowWindow),
+                      reinterpret_cast<LPVOID*>(&g_showWindow) },
+                    { "SetWindowsHookExW", reinterpret_cast<LPVOID>(&Hook_SetWindowsHookExW),
+                      reinterpret_cast<LPVOID*>(&g_setWindowsHookExW) },
+                    { "BlockInput", reinterpret_cast<LPVOID>(&Hook_BlockInput),
+                      reinterpret_cast<LPVOID*>(&g_blockInput) },
+                };
 
-        for (const auto& spec : specs)
-        {
-            const auto address = GetProcAddress(user32, spec.name);
-            if (address == nullptr)
-            {
-                Log("hook target not found");
-                continue;
-            }
+                bool allCreated = true;
+                for (const auto& spec : specs)
+                {
+                    const auto address = GetProcAddress(user32, spec.name);
+                    if (address == nullptr)
+                    {
+                        allCreated = false;
+                        Log("hook target not found");
+                        continue;
+                    }
 
-            const MH_STATUS createStatus = MH_CreateHook(reinterpret_cast<LPVOID>(address), spec.detour, spec.target);
-            if (createStatus != MH_OK)
-            {
-                Log("MH_CreateHook failed status=%d", static_cast<int>(createStatus));
+                    const MH_STATUS createStatus = MH_CreateHook(reinterpret_cast<LPVOID>(address), spec.detour, spec.target);
+                    if (createStatus != MH_OK)
+                    {
+                        allCreated = false;
+                        Log("MH_CreateHook failed status=%d", static_cast<int>(createStatus));
+                    }
+                }
+
+                const MH_STATUS enableStatus = MH_EnableHook(MH_ALL_HOOKS);
+                if (enableStatus != MH_OK)
+                {
+                    hooksOk = false;
+                    Log("MH_EnableHook failed status=%d", static_cast<int>(enableStatus));
+                }
+                else if (!allCreated)
+                {
+                    hooksOk = false;
+                }
             }
         }
 
-        const MH_STATUS status = MH_EnableHook(MH_ALL_HOOKS);
-        Log(status == MH_OK ? "hooks enabled" : "MH_EnableHook failed");
-
-        HideExisting();
+        g_hooksOk.store(hooksOk, std::memory_order_release);
+        UpdateDllStatus();
+        Log(hooksOk ? "hooks enabled" : "hook chain unavailable, internal 7ms fallback active");
         CloseHandle(CreateThread(nullptr, 0, MonitorThread, nullptr, 0, nullptr));
         return 0;
     }

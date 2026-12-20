@@ -103,7 +103,8 @@ public partial class OverlaySettingsPage : SettingsPageBase
             $"希沃锁屏窗口：{(overlay?.LockScreenPresent == true ? "已检测到" : "未检测到")}",
             $"覆盖模式：{(overlay?.IsActive == true ? "运行中" : "未激活")}",
             $"主界面置顶：{(NativeMethods.IsTopmost(handle) ? "是" : "否")}",
-            $"helper 连接：{(overlay?.HelperConnected == true ? "已连接" : "未连接")}");
+            $"helper 连接：{(overlay?.HelperConnected == true ? "已连接" : "未连接")}",
+            $"内部兜底：{(overlay?.FallbackActive == true ? "运行中（1.0 式主窗口置顶）" : "未启用")}");
     }
 
     private void RefreshDiagnostics()

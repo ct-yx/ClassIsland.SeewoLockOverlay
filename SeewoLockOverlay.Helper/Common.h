@@ -36,6 +36,9 @@ struct ControlBlock
 {
     volatile LONG flags;
     volatile LONG heartbeat;
+    // DLL 写入：表明已挂接、Hook 链状态或内部 7ms 回退状态。
+    volatile LONG dllStatus;
+    volatile LONG reserved;
 };
 
 constexpr wchar_t kControlMapName[] = L"Local\\ClassIslandSeewoControlV2";
@@ -44,6 +47,10 @@ constexpr wchar_t kPipeName[] = L"\\\\.\\pipe\\ClassIsland.SeewoLockOverlay";
 constexpr LONG kFlagHide = 0x01;
 constexpr LONG kFlagDisarm = 0x02;
 constexpr LONG kFlagNoTopmost = 0x04;
+
+constexpr LONG kDllStatusAttached = 0x01;
+constexpr LONG kDllStatusHooksOk = 0x02;
+constexpr LONG kDllStatusFallback = 0x04;
 
 // helper 每 100ms 刷新一次心跳；超过这个时间 DLL 就按未启用处理。
 constexpr DWORD kHeartbeatTimeoutMs = 1500;

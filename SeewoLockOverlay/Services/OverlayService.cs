@@ -11,6 +11,7 @@ namespace SeewoLockOverlay.Services;
 internal sealed class OverlayService : IDisposable
 {
     private readonly DispatcherTimer _detectTimer;
+    private readonly DispatcherTimer _fallbackTimer;
     private readonly object _lockKey = new();
     private readonly object _gate = new();
     private readonly AutoResetEvent _wake = new(false);
@@ -23,6 +24,9 @@ internal sealed class OverlayService : IDisposable
     private bool _everEnabled;
     private bool _stop;
     private volatile bool _helperConnected;
+    private volatile bool _nativeHealthy;
+    private bool _fallbackActive;
+    private long _activeSince;
     private bool _wasTopmostBefore;
     private bool? _previousMouseFading;
     private bool _disposed;
@@ -33,12 +37,18 @@ internal sealed class OverlayService : IDisposable
 
     public bool HelperConnected => _helperConnected;
 
+    public bool FallbackActive => _fallbackActive;
+
     public event EventHandler? StateChanged;
 
     public OverlayService()
     {
         _detectTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _detectTimer.Tick += (_, _) => Poll();
+
+        // 所有原生链路都不可用时的最后兜底：1.0 式插件内部主窗口置顶。
+        _fallbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(7) };
+        _fallbackTimer.Tick += (_, _) => FallbackTick();
     }
 
     public void Start()
@@ -72,6 +82,7 @@ internal sealed class OverlayService : IDisposable
         _disposed = true;
 
         _detectTimer.Stop();
+        StopFallback();
         Exit();
 
         // 给退出时的 DISABLE 留出确认时间；DLL 心跳同时兜底。
@@ -115,11 +126,25 @@ internal sealed class OverlayService : IDisposable
         }
         else if (_active)
         {
-            // 1Hz 兜底：只在主界面真的掉了 topmost 时才补一次，幂等调用不产生重排
-            var handle = MainWindowBridge.GetHandle();
-            if (!NativeMethods.IsTopmost(handle))
+            if (!_nativeHealthy && !_fallbackActive &&
+                Environment.TickCount64 - _activeSince >= 1500)
             {
-                NativeMethods.RaiseToTopmost(handle);
+                _fallbackActive = true;
+                _fallbackTimer.Start();
+            }
+            else if (_nativeHealthy && _fallbackActive)
+            {
+                StopFallback();
+            }
+
+            if (!_fallbackActive)
+            {
+                // 原生链路正常时只在主界面真的掉了 topmost 时才补一次。
+                var handle = MainWindowBridge.GetHandle();
+                if (!NativeMethods.IsTopmost(handle))
+                {
+                    NativeMethods.RaiseToTopmost(handle);
+                }
             }
         }
 
@@ -129,6 +154,9 @@ internal sealed class OverlayService : IDisposable
     private void Enter()
     {
         _active = true;
+        _activeSince = Environment.TickCount64;
+        _nativeHealthy = false;
+        StopFallback();
 
         var handle = MainWindowBridge.GetHandle();
         _wasTopmostBefore = NativeMethods.IsTopmost(handle);
@@ -156,6 +184,8 @@ internal sealed class OverlayService : IDisposable
 
     private void Exit()
     {
+        StopFallback();
+        _nativeHealthy = false;
         if (!_active)
         {
             return;
@@ -213,6 +243,49 @@ internal sealed class OverlayService : IDisposable
         }
     }
 
+    private void FallbackTick()
+    {
+        if (!_active || _nativeHealthy)
+        {
+            StopFallback();
+            return;
+        }
+
+        NativeMethods.RaiseToTopmost(MainWindowBridge.GetHandle());
+    }
+
+    private void StopFallback()
+    {
+        _fallbackTimer.Stop();
+        _fallbackActive = false;
+    }
+
+    private static bool QueryNativeHealthy()
+    {
+        if (!HelperClient.TryGetStatus(out var status))
+        {
+            return false;
+        }
+
+        if (!status.Contains("enabled=1", StringComparison.Ordinal) ||
+            !(status.Contains("hookOk=1", StringComparison.Ordinal) ||
+              status.Contains("fallback=1", StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        // dllStatus 可能残留自已经退出的目标进程；必须确认 watcher 仍有存活注入目标。
+        const string marker = "injected=";
+        var index = status.IndexOf(marker, StringComparison.Ordinal);
+        if (index < 0)
+        {
+            return false;
+        }
+        var start = index + marker.Length;
+        var end = status.IndexOf(' ', start);
+        return end > start || (end < 0 && start < status.Length);
+    }
+
     private void SyncLoop()
     {
         var retryDelay = 400;
@@ -268,6 +341,7 @@ internal sealed class OverlayService : IDisposable
                 else
                 {
                     _helperConnected = false;
+                    _nativeHealthy = false;
                 }
             }
 
@@ -276,10 +350,13 @@ internal sealed class OverlayService : IDisposable
                 if (active)
                 {
                     // helper 被守护进程重启后需要重新下发；ENABLE 本身幂等。
-                    _wake.WaitOne(2000);
+                    // 原生链路尚未就绪时缩短轮询间隔，让内部兜底尽快退出。
+                    _nativeHealthy = QueryNativeHealthy();
+                    _wake.WaitOne(_nativeHealthy ? 2000 : 500);
                 }
                 else
                 {
+                    _nativeHealthy = false;
                     _wake.WaitOne();
                 }
                 continue;

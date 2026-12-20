@@ -27,22 +27,24 @@
 ClassIsland（用户会话，.NET 8，宿主提供运行时）
   └ SeewoLockOverlay 插件（C#）
       ├ 每秒检测希沃锁屏窗口
-      ├ 进入覆盖时给主界面提一次 topmost（之后不再动）
-      └ 通过命名管道串行下发 ENABLE / MODE / DISABLE
+      ├ 原生链路正常时只在进入覆盖时给主界面提一次 topmost
+      ├ helper 不可用 / 注入失败时启用插件内部 1.0 式主窗口置顶兜底
+      └ 通过命名管道串行下发 ENABLE / MODE / DISABLE，并轮询原生链路健康状态
 
 SeewoLockOverlay.Helper（x86 原生 C++，无 .NET 依赖）
   ├ Session 0 启动器 → 切换 SYSTEM 令牌到活动用户会话的 worker
-  ├ SetWinEventHook 订阅 SHOW / HIDE / REORDER + 7ms 高精度定时器幂等压制
   ├ 只向拥有 Electron 顶层窗口的 x86 目标主进程注入 x86 DLL
-  └ 共享内存控制位 + 100ms 心跳；DISABLE / 退出 / 崩溃后 DLL 自动停止干预并恢复窗口
+  └ 共享内存控制位 + 100ms 心跳，不直接操作目标窗口
 
 SeewoLockOverlay.Injector.dll（x86 原生 C++，MinHook 静态编译）
-  ├ CreateWindowExW 子类化 + SetWindowPos / SetWindowLong / ShowWindow Hook
+  ├ 主链路：CreateWindowExW 子类化 + SetWindowPos / SetWindowLong / ShowWindow Hook
   ├ SetWindowsHookExW / BlockInput Hook（仅 Hide 模式解除输入拦截）
-  └ 监控共享内存心跳；失效时恢复自己隐藏的窗口
+  ├ 内部回退：仅当 Hook 链不可用时，才在目标进程内以 7ms 循环直接调整目标窗口
+  └ 监控共享内存心跳；DISABLE / 退出 / 心跳失效时恢复自己隐藏的窗口
 ```
 
-主界面全程只动一次，闪烁源不存在。
+原生链路正常时主界面只在进入时提升一次，不参与拉锯；只有 helper、注入和 DLL Hook
+全部不可用时，才退回 1.0 式插件内部定时置顶，保证课表仍能显示。
 
 ## 为什么是 SYSTEM 而不是内核驱动
 
