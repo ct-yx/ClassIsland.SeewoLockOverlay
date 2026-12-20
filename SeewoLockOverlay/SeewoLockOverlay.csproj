@@ -26,7 +26,8 @@
 
   <ItemGroup>
     <None Update="manifest.yml" CopyToOutputDirectory="PreserveNewest" />
-    <None Update="README.md" CopyToOutputDirectory="PreserveNewest" />
+    <!-- README 在仓库根目录，链接进插件输出并随 cipx 打包 -->
+    <None Include="..\README.md" Link="README.md" CopyToOutputDirectory="PreserveNewest" />
     <None Update="icon.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

@@ -13,13 +13,12 @@
 
 把 ClassIsland 主界面覆盖到希沃管家全屏锁屏之上的插件。
 
-## 为什么不用「抢置顶」
+## 压制层级
 
-两个窗口都在 `ZBID_DESKTOP` 的 topmost 组里时，**谁最后调用 `SetWindowPos` 谁在上面**。
-双方互相抢就是持续拉锯，每次被盖住的那几十毫秒就是肉眼看到的闪烁；
-而且 `SetWindowPos` 即使位置没变也会触发 z 序重排和重绘，高频调用本身就在制造闪烁。
+1. **主链路（DLL Hook）**：注入到希沃 x86 主进程的 `SeewoLockOverlay.Injector.dll` 通过 MinHook + 窗口子类化，从源头拦截窗口显示、置顶和输入钩子。
+2. **最终兜底（插件进程内 7ms 直接压制）**：仅当 helper 不可用、注入失败或 DLL Hook 链未就绪时，才在 ClassIsland 插件进程内部启动 7ms 高精度循环，直接枚举并压制希沃全屏锁屏窗口。
 
-所以这里不抢：主界面只在进入时提升一次，之后不再参与层级竞争。
+外部 helper 不参与窗口压制，只负责以 SYSTEM 身份注入 DLL、维护共享内存控制位与 100ms 心跳，以及应急 Kill。
 
 ## 架构
 
@@ -27,9 +26,9 @@
 ClassIsland（用户会话，.NET 8，宿主提供运行时）
   └ SeewoLockOverlay 插件（C#）
       ├ 每秒检测希沃锁屏窗口
-      ├ 原生链路正常时只在进入覆盖时给主界面提一次 topmost
-      ├ helper 不可用 / 注入失败时启用插件内部 1.0 式主窗口置顶兜底
-      └ 通过命名管道串行下发 ENABLE / MODE / DISABLE，并轮询原生链路健康状态
+      ├ 进入覆盖时给主界面提一次 topmost；原生链路正常时不再动主窗口
+      ├ 通过命名管道串行下发 ENABLE / MODE / DISABLE，并轮询原生链路健康状态
+      └ 原生链路全部不可用时：插件进程内 7ms 直接压制目标窗口（清置顶 / 隐藏，可恢复）
 
 SeewoLockOverlay.Helper（x86 原生 C++，无 .NET 依赖）
   ├ Session 0 启动器 → 切换 SYSTEM 令牌到活动用户会话的 worker
@@ -37,31 +36,40 @@ SeewoLockOverlay.Helper（x86 原生 C++，无 .NET 依赖）
   └ 共享内存控制位 + 100ms 心跳，不直接操作目标窗口
 
 SeewoLockOverlay.Injector.dll（x86 原生 C++，MinHook 静态编译）
-  ├ 主链路：CreateWindowExW 子类化 + SetWindowPos / SetWindowLong / ShowWindow Hook
+  ├ CreateWindowExW 子类化 + SetWindowPos / SetWindowLong / ShowWindow Hook
   ├ SetWindowsHookExW / BlockInput Hook（仅 Hide 模式解除输入拦截）
-  ├ 内部回退：仅当 Hook 链不可用时，才在目标进程内以 7ms 循环直接调整目标窗口
+  ├ 上报 Hook 链是否就绪（hookOk）；Hook 链不可用时由插件内兜底接管
   └ 监控共享内存心跳；DISABLE / 退出 / 心跳失效时恢复自己隐藏的窗口
 ```
 
-原生链路正常时主界面只在进入时提升一次，不参与拉锯；只有 helper、注入和 DLL Hook
-全部不可用时，才退回 1.0 式插件内部定时置顶，保证课表仍能显示。
-
-## 为什么是 SYSTEM 而不是内核驱动
-
-内核驱动在 64 位 Windows 上必须由微软签名（Win10 1607 起），自签名只能靠
-`testsigning on`，而它要求关掉 Secure Boot；即使加载成功，改 win32k 内部结构会被
-PatchGuard 判 `CRITICAL_STRUCTURE_CORRUPTION` 直接蓝屏。
-
-而驱动能解决的唯一问题是「绕过 UIPI 去操作别的进程窗口」，这一层用 SYSTEM 权限就够了。
-SYSTEM 通过**计划任务**（`/ru SYSTEM`）获得，任务本身在 Session 0 启动，
-helper 再把 SYSTEM worker 拉起到活动控制台会话，因此能操作桌面窗口并与目标进程共享
-Session 1 的 `Local\` 命名对象。
-
 ## 安装
 
-1. 从 Actions 的 `cipx` artifact 下载，丢进 ClassIsland 插件目录；
-2. 打开 设置 → 希沃锁屏覆盖 → 后台服务 → **安装并启动**（会弹一次 UAC）；
-3. 之后开机随登录自动启动，不再需要提权。
+1. 从 [Releases](https://github.com/ct-yx/ClassIsland.SeewoLockOverlay/releases) 下载最新的 `SeewoLockOverlay.cipx`；
+2. 在 ClassIsland 的插件管理中导入该 `.cipx`（或按宿主支持的插件安装方式安装）；
+3. 打开 设置 → 希沃锁屏覆盖 → 后台服务 → **安装并启动**（会弹一次 UAC 授权）；
+4. 之后随登录自动启动 helper，日常使用不再需要手动提权。
+
+## 配置
+
+设置页位于 **设置 → 希沃锁屏覆盖**：
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| 显示策略：优先显示课表 | 默认 | 清除希沃锁屏窗口的置顶，让课表显示在其上方 |
+| 显示策略：隐藏界面 | 关闭 | 隐藏希沃全屏锁屏窗口并解除输入拦截 |
+| 应急手势 | 开启 | 2 秒内主界面左键连点 5 次或右键点击 2 次，应急结束锁屏进程 |
+
+配置文件为插件目录下的 `settings.json`，字段对应关系：
+
+```json
+{
+  "HideLockScreen": false,
+  "EnableBurstKill": true
+}
+```
+
+- `HideLockScreen`：`false` 为优先显示课表（默认），`true` 为隐藏界面；
+- `EnableBurstKill`：是否开启应急手势（默认 `true`）。
 
 ## 显示策略
 
@@ -75,4 +83,5 @@ Session 1 的 `Local\` 命名对象。
 - 多显示器：希沃为每屏创建一个锁屏窗口，主界面只在「窗口停靠显示器」那屏上。
 - 只在 Windows 上生效。
 - 覆盖层只做展示，键盘仍被希沃的钩子拦截（隐藏界面模式除外）。
-- helper 崩溃或被结束时，心跳超时后目标窗口会恢复原状，不会留下副作用。
+- 插件内 7ms 兜底依赖 ClassIsland 进程存活；正常退出、切换模式或原生链路恢复时会恢复被兜底隐藏的窗口。
+- helper 崩溃或被结束时，DLL 心跳超时后会自动恢复它隐藏的窗口。

@@ -234,14 +234,13 @@ std::string OverlayGuard::Status()
     DWORD sessionId = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
     snprintf(buffer, sizeof(buffer),
-             "STATUS enabled=%d mode=%s session=%lu pid=%lu heartbeatAge=%lu hookOk=%d fallback=%d dllStatus=%ld",
+             "STATUS enabled=%d mode=%s session=%lu pid=%lu heartbeatAge=%lu hookOk=%d dllStatus=%ld",
              _enabled ? 1 : 0,
              _mode == SuppressMode::Hide ? "Hide" : "Untopmost",
              static_cast<unsigned long>(sessionId),
              static_cast<unsigned long>(GetCurrentProcessId()),
              static_cast<unsigned long>(heartbeatAge),
              (dllStatus & kDllStatusHooksOk) != 0 ? 1 : 0,
-             (dllStatus & kDllStatusFallback) != 0 ? 1 : 0,
              static_cast<long>(dllStatus));
     return buffer;
 }

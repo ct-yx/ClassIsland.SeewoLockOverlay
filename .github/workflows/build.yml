@@ -49,6 +49,18 @@ jobs:
           $dotnetArtifacts = Get-ChildItem $helperDir -File | Where-Object { $_.Name -match '\.(deps\.json|runtimeconfig\.json)$' }
           if ($dotnetArtifacts) { throw "helper directory contains .NET runtime artifacts" }
 
+      - name: Verify README in package
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "SeewoLockOverlay/bin/Release/net8.0/README.md")) { throw "README.md missing from plugin output" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $cipx = Get-ChildItem SeewoLockOverlay/cipx/*.cipx | Select-Object -First 1
+          $zip = [IO.Compression.ZipFile]::OpenRead($cipx.FullName)
+          try {
+            $names = $zip.Entries | ForEach-Object { $_.FullName }
+            if (-not ($names | Where-Object { $_ -like '*README.md' })) { throw "README.md missing from cipx" }
+          } finally { $zip.Dispose() }
+
       - uses: actions/upload-artifact@v4
         with:
           name: cipx

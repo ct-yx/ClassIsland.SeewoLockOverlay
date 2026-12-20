@@ -2,8 +2,7 @@
 //
 // 注入到 x86 目标进程：
 //   1. 主链路：MinHook + 窗口子类化，从源头压制目标窗口；
-//   2. 内部回退：只有 Hook 链不可用时，才在目标进程内部以 7ms 循环直接调整目标窗口。
-// 外部 helper 只写控制位与心跳，不再直接操作窗口。
+// 仅负责主链路；Hook 链不可用时只上报状态，由插件进程内的 7ms 兜底直接压制目标窗口。
 
 #include <windows.h>
 #include <unordered_set>
@@ -44,7 +43,6 @@ namespace
     constexpr wchar_t kControlName[] = L"Local\\ClassIslandSeewoControlV2";
     constexpr wchar_t kOrigProcProp[] = L"CiSeewoOrigProc";
     constexpr DWORD kHeartbeatTimeoutMs = 1500;
-    constexpr int kFallbackIntervalMs = 7;
 
     constexpr DWORD kFlagHide = 0x01;
     constexpr DWORD kFlagDisarm = 0x02;
@@ -52,7 +50,6 @@ namespace
 
     constexpr LONG kDllStatusAttached = 0x01;
     constexpr LONG kDllStatusHooksOk = 0x02;
-    constexpr LONG kDllStatusFallback = 0x04;
 
     constexpr int kWhKeyboardLl = 13;
     constexpr int kWhMouseLl = 14;
@@ -207,7 +204,7 @@ namespace
         }
 
         const LONG status = kDllStatusAttached |
-                            (g_hooksOk.load(std::memory_order_acquire) ? kDllStatusHooksOk : kDllStatusFallback);
+                            (g_hooksOk.load(std::memory_order_acquire) ? kDllStatusHooksOk : 0);
         InterlockedExchange(&view->dllStatus, status);
     }
 
@@ -530,29 +527,14 @@ namespace
 
     DWORD WINAPI MonitorThread(LPVOID)
     {
-        HANDLE timer = nullptr;
-        if (!g_hooksOk.load(std::memory_order_acquire))
-        {
-            timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-            if (timer != nullptr)
-            {
-                LARGE_INTEGER due;
-                due.QuadPart = -static_cast<LONGLONG>(kFallbackIntervalMs) * 10000LL;
-                if (!SetWaitableTimer(timer, &due, kFallbackIntervalMs, nullptr, nullptr, FALSE))
-                {
-                    CloseHandle(timer);
-                    timer = nullptr;
-                }
-            }
-        }
-
         bool wasHide = false;
+        bool wasNoTopmost = false;
         while (true)
         {
             const DWORD flags = ReadFlags();
             const bool active = flags != 0;
             const bool hide = active && (flags & kFlagHide) != 0;
-            const bool hooksOk = g_hooksOk.load(std::memory_order_acquire);
+            const bool noTopmost = active && (flags & kFlagNoTopmost) != 0;
 
             if (hide != wasHide)
             {
@@ -569,35 +551,14 @@ namespace
                 }
             }
 
-            if (!hooksOk)
+            if (noTopmost && !wasNoTopmost)
             {
-                if (hide)
-                {
-                    HideExisting();
-                }
-                else if (active && (flags & kFlagNoTopmost) != 0)
-                {
-                    ClearTopmostExisting();
-                }
+                ClearTopmostExisting();
             }
+            wasNoTopmost = noTopmost;
 
             UpdateDllStatus();
-
-            if (!hooksOk)
-            {
-                if (timer != nullptr)
-                {
-                    WaitForSingleObject(timer, INFINITE);
-                }
-                else
-                {
-                    Sleep(kFallbackIntervalMs);
-                }
-            }
-            else
-            {
-                Sleep(50);
-            }
+            Sleep(50);
         }
     }
 
@@ -683,7 +644,7 @@ namespace
 
         g_hooksOk.store(hooksOk, std::memory_order_release);
         UpdateDllStatus();
-        Log(hooksOk ? "hooks enabled" : "hook chain unavailable, internal 7ms fallback active");
+        Log(hooksOk ? "hooks enabled" : "hook chain unavailable, plugin fallback required");
         CloseHandle(CreateThread(nullptr, 0, MonitorThread, nullptr, 0, nullptr));
         return 0;
     }

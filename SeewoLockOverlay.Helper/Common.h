@@ -50,7 +50,6 @@ constexpr LONG kFlagNoTopmost = 0x04;
 
 constexpr LONG kDllStatusAttached = 0x01;
 constexpr LONG kDllStatusHooksOk = 0x02;
-constexpr LONG kDllStatusFallback = 0x04;
 
 // helper 每 100ms 刷新一次心跳；超过这个时间 DLL 就按未启用处理。
 constexpr DWORD kHeartbeatTimeoutMs = 1500;

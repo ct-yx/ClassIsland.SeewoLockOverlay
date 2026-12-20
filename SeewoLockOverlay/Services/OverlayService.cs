@@ -6,12 +6,12 @@ namespace SeewoLockOverlay.Services;
 /// <summary>
 /// 覆盖模式控制器。
 /// 主界面只在进入时提一次 topmost；helper 指令由单一后台线程串行同步。
+/// helper / 注入 / DLL Hook 全部不可用时，启用插件进程内的 7ms 直接压制兜底。
 /// 退出时即使有迟到的 ENABLE，也会按最新目标状态补发 DISABLE 直到 helper 确认。
 /// </summary>
 internal sealed class OverlayService : IDisposable
 {
     private readonly DispatcherTimer _detectTimer;
-    private readonly DispatcherTimer _fallbackTimer;
     private readonly object _lockKey = new();
     private readonly object _gate = new();
     private readonly AutoResetEvent _wake = new(false);
@@ -25,7 +25,8 @@ internal sealed class OverlayService : IDisposable
     private bool _stop;
     private volatile bool _helperConnected;
     private volatile bool _nativeHealthy;
-    private bool _fallbackActive;
+    private DirectSuppressor? _fallback;
+    private volatile bool _fallbackActive;
     private long _activeSince;
     private bool _wasTopmostBefore;
     private bool? _previousMouseFading;
@@ -45,10 +46,6 @@ internal sealed class OverlayService : IDisposable
     {
         _detectTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _detectTimer.Tick += (_, _) => Poll();
-
-        // 所有原生链路都不可用时的最后兜底：1.0 式插件内部主窗口置顶。
-        _fallbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(7) };
-        _fallbackTimer.Tick += (_, _) => FallbackTick();
     }
 
     public void Start()
@@ -129,8 +126,15 @@ internal sealed class OverlayService : IDisposable
             if (!_nativeHealthy && !_fallbackActive &&
                 Environment.TickCount64 - _activeSince >= 1500)
             {
+                bool hide;
+                lock (_gate)
+                {
+                    hide = _hideMode;
+                }
+                var fallback = new DirectSuppressor();
+                _fallback = fallback;
                 _fallbackActive = true;
-                _fallbackTimer.Start();
+                fallback.Start(hide);
             }
             else if (_nativeHealthy && _fallbackActive)
             {
@@ -239,25 +243,17 @@ internal sealed class OverlayService : IDisposable
 
         if (active)
         {
+            _fallback?.SetMode(hideLockScreen);
             _wake.Set();
         }
     }
 
-    private void FallbackTick()
-    {
-        if (!_active || _nativeHealthy)
-        {
-            StopFallback();
-            return;
-        }
-
-        NativeMethods.RaiseToTopmost(MainWindowBridge.GetHandle());
-    }
-
     private void StopFallback()
     {
-        _fallbackTimer.Stop();
+        var fallback = _fallback;
+        _fallback = null;
         _fallbackActive = false;
+        fallback?.Stop();
     }
 
     private static bool QueryNativeHealthy()
@@ -268,8 +264,7 @@ internal sealed class OverlayService : IDisposable
         }
 
         if (!status.Contains("enabled=1", StringComparison.Ordinal) ||
-            !(status.Contains("hookOk=1", StringComparison.Ordinal) ||
-              status.Contains("fallback=1", StringComparison.Ordinal)))
+            !status.Contains("hookOk=1", StringComparison.Ordinal))
         {
             return false;
         }

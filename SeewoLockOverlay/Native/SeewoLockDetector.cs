@@ -4,8 +4,9 @@ using System.Runtime.InteropServices;
 namespace SeewoLockOverlay.Native;
 
 /// <summary>
-/// 判断希沃管家的全屏锁屏窗口是否存在。
-/// 依据：SeewoServiceAssistant 为每个显示器创建一个全屏、无 owner 的顶层窗口。
+/// 希沃管家锁屏窗口识别。
+/// SeewoServiceAssistant 为每个显示器创建一个全屏、无 owner 的顶层窗口。
+/// 插件内 7ms 兜底与 1 秒检测共用这里的枚举逻辑。
 /// </summary>
 internal static class SeewoLockDetector
 {
@@ -13,9 +14,11 @@ internal static class SeewoLockDetector
 
     // 委托必须常驻，否则 EnumWindows 回调期间被 GC 回收会直接崩进程
     private static readonly NativeMethods.EnumWindowsProc EnumProc = OnEnumWindow;
+    private static readonly object EnumLock = new();
 
     private static HashSet<uint>? _targetPids;
-
+    private static List<IntPtr>? _results;
+    private static bool _stopAtFirst;
     private static IntPtr _found;
 
     public static IntPtr FindLockWindow()
@@ -25,28 +28,89 @@ internal static class SeewoLockDetector
             return IntPtr.Zero;
         }
 
-        _targetPids = CollectPids();
-        if (_targetPids.Count == 0)
+        var pids = CollectTargetPids();
+        if (pids.Count == 0)
         {
             return IntPtr.Zero;
         }
 
-        _found = IntPtr.Zero;
+        lock (EnumLock)
+        {
+            _targetPids = pids;
+            _results = null;
+            _stopAtFirst = true;
+            _found = IntPtr.Zero;
+            try
+            {
+                NativeMethods.EnumWindows(EnumProc, IntPtr.Zero);
+            }
+            catch
+            {
+                return IntPtr.Zero;
+            }
+            finally
+            {
+                _targetPids = null;
+            }
+            return _found;
+        }
+    }
 
-        try
+    /// <summary>
+    /// 返回指定目标进程的全部全屏顶层窗口（含已隐藏窗口，供恢复与去重使用）。
+    /// </summary>
+    internal static List<IntPtr> GetFullscreenTargetWindows(HashSet<uint> pids)
+    {
+        var results = new List<IntPtr>();
+        if (!OperatingSystem.IsWindows() || pids.Count == 0)
         {
-            NativeMethods.EnumWindows(EnumProc, IntPtr.Zero);
-        }
-        catch
-        {
-            return IntPtr.Zero;
-        }
-        finally
-        {
-            _targetPids = null;
+            return results;
         }
 
-        return _found;
+        lock (EnumLock)
+        {
+            _targetPids = pids;
+            _results = results;
+            _stopAtFirst = false;
+            _found = IntPtr.Zero;
+            try
+            {
+                NativeMethods.EnumWindows(EnumProc, IntPtr.Zero);
+            }
+            catch
+            {
+                // 枚举失败时返回已收集部分
+            }
+            finally
+            {
+                _targetPids = null;
+                _results = null;
+            }
+        }
+        return results;
+    }
+
+    internal static HashSet<uint> CollectTargetPids()
+    {
+        var pids = new HashSet<uint>();
+        foreach (var name in ProcessNames)
+        {
+            try
+            {
+                foreach (var process in Process.GetProcessesByName(name))
+                {
+                    using (process)
+                    {
+                        pids.Add((uint)process.Id);
+                    }
+                }
+            }
+            catch
+            {
+                // 进程刚好退出，忽略
+            }
+        }
+        return pids;
     }
 
     private static bool OnEnumWindow(IntPtr hWnd, IntPtr lParam)
@@ -72,33 +136,14 @@ internal static class SeewoLockDetector
             return true;
         }
 
-        _found = hWnd;
-        return false;
-    }
-
-    private static HashSet<uint> CollectPids()
-    {
-        var pids = new HashSet<uint>();
-
-        foreach (var name in ProcessNames)
+        if (_stopAtFirst)
         {
-            try
-            {
-                foreach (var process in Process.GetProcessesByName(name))
-                {
-                    using (process)
-                    {
-                        pids.Add((uint)process.Id);
-                    }
-                }
-            }
-            catch
-            {
-                // 进程刚好退出，忽略
-            }
+            _found = hWnd;
+            return false;
         }
 
-        return pids;
+        _results?.Add(hWnd);
+        return true;
     }
 
     /// <summary>
