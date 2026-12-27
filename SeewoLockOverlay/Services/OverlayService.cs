@@ -27,7 +27,6 @@ internal sealed class OverlayService : IDisposable
     private volatile bool _helperConnected;
     private volatile bool _nativeHealthy;
     private volatile bool _fallbackActive;
-    private long _activeSince;
     private bool _wasTopmostBefore;
     private bool? _previousMouseFading;
     private bool _disposed;
@@ -124,11 +123,9 @@ internal sealed class OverlayService : IDisposable
         }
         else if (_active)
         {
-            if (!_nativeHealthy && !_fallbackActive &&
-                Environment.TickCount64 - _activeSince >= 1500)
+            if (!_nativeHealthy)
             {
-                _fallbackActive = true;
-                _fallbackKeeper.Start();
+                StartFallback();
             }
             else if (_nativeHealthy && _fallbackActive)
             {
@@ -152,9 +149,9 @@ internal sealed class OverlayService : IDisposable
     private void Enter()
     {
         _active = true;
-        _activeSince = Environment.TickCount64;
         _nativeHealthy = false;
-        StopFallback();
+        // 覆盖一进入就启用兜底，避免等待注入失败后才开始保护主窗口。
+        StartFallback();
 
         var handle = MainWindowBridge.GetHandle();
         _wasTopmostBefore = NativeMethods.IsTopmost(handle);
@@ -219,26 +216,15 @@ internal sealed class OverlayService : IDisposable
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>
-    /// 设置页切换显示策略时调用。正在覆盖时立即通过串行队列下发新模式。
-    /// </summary>
-    public void UpdateMode(bool hideLockScreen)
+    private void StartFallback()
     {
-        bool active;
-        lock (_gate)
+        if (_fallbackActive)
         {
-            _hideMode = hideLockScreen;
-            active = _active;
-            if (active)
-            {
-                _stateVersion++;
-            }
+            return;
         }
 
-        if (active)
-        {
-            _wake.Set();
-        }
+        _fallbackActive = true;
+        _fallbackKeeper.Start();
     }
 
     private void StopFallback()

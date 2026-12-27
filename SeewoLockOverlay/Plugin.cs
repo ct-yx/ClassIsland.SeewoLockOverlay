@@ -20,8 +20,6 @@ public class Plugin : PluginBase
 {
     internal static OverlayService? Overlay { get; private set; }
 
-    internal static BurstKiller? Burst { get; private set; }
-
     internal static PluginSettings Settings { get; private set; } = new();
 
     internal static string ConfigFolder { get; private set; } = ".";
@@ -48,7 +46,6 @@ public class Plugin : PluginBase
             Overlay = new OverlayService();
             Overlay.Start();
 
-            SetBurstEnabled(Settings.EnableBurstKill);
         }, DispatcherPriority.Background);
     }
 
@@ -56,22 +53,6 @@ public class Plugin : PluginBase
     {
         Overlay?.Stop();
 
-        Burst?.Dispose();
-        Burst = null;
-    }
-
-    internal static void SetBurstEnabled(bool enabled)
-    {
-        if (enabled && Burst is null)
-        {
-            Burst = new BurstKiller();
-            Burst.Start();
-        }
-        else if (!enabled && Burst is not null)
-        {
-            Burst.Dispose();
-            Burst = null;
-        }
     }
 
     internal static void SaveSettings() => Settings.Save(ConfigFolder);

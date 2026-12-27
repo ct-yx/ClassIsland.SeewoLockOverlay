@@ -15,9 +15,6 @@ internal sealed class PluginSettings
     /// </summary>
     public bool HideLockScreen { get; set; }
 
-    /// <summary>隐藏手势：2 秒内连点主界面 5 次，应急终结希沃锁屏进程。</summary>
-    public bool EnableBurstKill { get; set; } = true;
-
     public static PluginSettings Load(string folder)
     {
         try

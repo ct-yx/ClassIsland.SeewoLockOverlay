@@ -24,9 +24,6 @@ public partial class OverlaySettingsPage : SettingsPageBase
         UntopmostRadio.IsCheckedChanged += OnModeChanged;
         HideRadio.IsCheckedChanged += OnModeChanged;
 
-        BurstKillCheckBox.IsChecked = Plugin.Settings.EnableBurstKill;
-        BurstKillCheckBox.IsCheckedChanged += OnBurstKillChanged;
-
         _ready = true;
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -52,29 +49,8 @@ public partial class OverlaySettingsPage : SettingsPageBase
             return;
         }
 
-        Plugin.Settings.HideLockScreen = hide;
-        Plugin.SaveSettings();
-
-        // 正在覆盖时立刻切换，不用等下一轮锁屏
-        Plugin.Overlay?.UpdateMode(hide);
-    }
-
-    private void OnBurstKillChanged(object? sender, RoutedEventArgs e)
-    {
-        if (!_ready)
-        {
-            return;
-        }
-
-        var enabled = BurstKillCheckBox.IsChecked == true;
-        if (Plugin.Settings.EnableBurstKill == enabled)
-        {
-            return;
-        }
-
-        Plugin.Settings.EnableBurstKill = enabled;
-        Plugin.SaveSettings();
-        Plugin.SetBurstEnabled(enabled);
+       Plugin.Settings.HideLockScreen = hide;
+       Plugin.SaveSettings();
     }
 
     private void RefreshButton_OnClick(object? sender, RoutedEventArgs e)

@@ -16,9 +16,9 @@
 ## 压制层级
 
 1. **主链路（DLL Hook）**：注入到希沃 x86 主进程的 `SeewoLockOverlay.Injector.dll` 通过 MinHook + 窗口子类化，从源头拦截窗口显示、置顶和输入钩子。
-2. **最终兜底（插件进程内 7ms 主窗口置顶）**：仅当 helper 不可用、注入失败或 DLL Hook 链未就绪时，才在 ClassIsland 插件进程内部每 7ms 把**自己的主窗口**重新提回 topmost（1.0 思路）。只操作自身窗口，不依赖外部进程，也不受跨进程 UIPI 影响。
+2. **最终兜底（插件进程内 7ms 主窗口置顶）**：进入覆盖后立即在 ClassIsland 插件进程内部每 7ms 把**自己的主窗口**重新提回 topmost，直到 helper、注入和 DLL Hook 链全部就绪。只操作自身窗口，不依赖外部进程，也不受跨进程 UIPI 影响。
 
-外部 helper 不参与窗口压制，只负责以 SYSTEM 身份注入 DLL、维护共享内存控制位与 100ms 心跳，以及应急 Kill。
+外部 helper 不参与窗口压制，只负责以 SYSTEM 身份注入 DLL、维护共享内存控制位与 100ms 心跳。
 
 ## 架构
 
@@ -26,9 +26,9 @@
 ClassIsland（用户会话，.NET 8，宿主提供运行时）
   └ SeewoLockOverlay 插件（C#）
       ├ 每秒检测希沃锁屏窗口
-      ├ 进入覆盖时给主界面提一次 topmost；原生链路正常时不再动主窗口
-      ├ 通过命名管道串行下发 ENABLE / MODE / DISABLE，并轮询原生链路健康状态
-      └ 原生链路全部不可用时：插件进程内 7ms 重新把自己的主窗口提回 topmost（1.0 思路）
+      ├ 进入覆盖时先启动插件内 7ms 主窗口置顶兜底
+      ├ 通过命名管道串行下发 ENABLE / DISABLE，并轮询原生链路健康状态
+      └ helper、注入和 DLL Hook 就绪后停止兜底；链路未就绪时持续保护主窗口
 
 SeewoLockOverlay.Helper（x86 原生 C++，无 .NET 依赖）
   ├ Session 0 启动器 → 切换 SYSTEM 令牌到活动用户会话的 worker
@@ -57,19 +57,17 @@ SeewoLockOverlay.Injector.dll（x86 原生 C++，MinHook 静态编译）
 |---|---|---|
 | 显示策略：优先显示课表 | 默认 | 清除希沃锁屏窗口的置顶，让课表显示在其上方 |
 | 显示策略：隐藏界面 | 关闭 | 隐藏希沃全屏锁屏窗口并解除输入拦截 |
-| 应急手势 | 开启 | 2 秒内主界面左键连点 5 次或右键点击 2 次，应急结束锁屏进程 |
 
 配置文件为宿主分配给该插件的配置目录下的 `settings.json`，字段对应关系：
 
 ```json
 {
-  "HideLockScreen": false,
-  "EnableBurstKill": true
+  "HideLockScreen": false
 }
 ```
 
 - `HideLockScreen`：`false` 为优先显示课表（默认），`true` 为隐藏界面；
-- `EnableBurstKill`：是否开启应急手势（默认 `true`）。
+- 修改显示策略后需要重启 ClassIsland，新的注入模式会在宿主启动时初始化。
 
 ## 显示策略
 
@@ -83,5 +81,5 @@ SeewoLockOverlay.Injector.dll（x86 原生 C++，MinHook 静态编译）
 - 多显示器：希沃为每屏创建一个锁屏窗口，主界面只在「窗口停靠显示器」那屏上。
 - 只在 Windows 上生效。
 - 覆盖层只做展示，键盘仍被希沃的钩子拦截（隐藏界面模式除外）。
-- 插件内 7ms 兜底只负责把 ClassIsland 自己的主窗口重新提回置顶，不直接修改希沃窗口的显示或隐藏状态；原生链路恢复或退出覆盖时自动停止。
+- 插件内 7ms 兜底只负责把 ClassIsland 自己的主窗口重新提回置顶，不直接修改希沃窗口的显示或隐藏状态；原生链路就绪或退出覆盖时自动停止。
 - helper 崩溃或被结束时，DLL 心跳超时后会自动恢复它隐藏的窗口。

@@ -74,9 +74,15 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: SeewoLockOverlay/cipx/*.cipx
-          prerelease: true
+          prerelease: false
           generate_release_notes: true
           body: |
+            ## v2.0.0
+
+            - 注入配置改为写入后在 ClassIsland 重启时初始化，避免运行中配置与注入状态不一致。
+            - 原生注入链路未初始化或暂时不可用时，立即启用插件内 7ms 主窗口置顶兜底。
+            - 移除插件设置页中的应急手势入口和触发判定，保留底层 Hook 实现以维持兼容性。
+
             > **免责声明**
             >
             > 本项目仅供学习与技术交流使用，目的是研究 Windows 窗口层级、进程间通信与原生代码注入等桌面开发技术。

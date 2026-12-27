@@ -31,22 +31,10 @@
                                  Content="显示课表：原有界面保留，课表浮在其上（推荐）"/>
                     <RadioButton x:Name="HideRadio" GroupName="suppressMode"
                                  Content="隐藏界面：课表可见，原有界面不显示"/>
-                </StackPanel>
-            </Border>
-
-            <Border BorderThickness="1"
-                    BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
-                    CornerRadius="8"
-                    Padding="16">
-                <StackPanel Spacing="8">
-                    <TextBlock Text="应急开关" FontWeight="SemiBold"/>
-                    <CheckBox x:Name="BurstKillCheckBox"
-                              Content="启用隐藏手势：2 秒内连点主界面 5 次，终结希沃锁屏进程"/>
                     <TextBlock TextWrapping="Wrap" Opacity="0.7" FontSize="12"
-                               Text="由 SYSTEM 后台进程执行，会在 30 秒内持续生效。仅作应急，正常路径用不到。"/>
+                               Text="显示策略会写入配置。请重启 ClassIsland，使新的注入模式在启动时生效。"/>
                 </StackPanel>
             </Border>
-
             <Border BorderThickness="1"
                     BorderBrush="{DynamicResource SystemControlForegroundBaseLowBrush}"
                     CornerRadius="8"
