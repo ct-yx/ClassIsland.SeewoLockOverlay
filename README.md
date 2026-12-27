@@ -83,3 +83,4 @@ SeewoLockOverlay.Injector.dll（x86 原生 C++，MinHook 静态编译）
 - 覆盖层只做展示，键盘仍被希沃的钩子拦截（隐藏界面模式除外）。
 - 插件内 7ms 兜底只负责把 ClassIsland 自己的主窗口重新提回置顶，不直接修改希沃窗口的显示或隐藏状态；原生链路就绪或退出覆盖时自动停止。
 - helper 崩溃或被结束时，DLL 心跳超时后会自动恢复它隐藏的窗口。
+- helper 由 SYSTEM 计划任务启动 supervisor，supervisor 会在 worker 退出或活动会话切换时重新拉起 worker；这属于进程存活守护，不等同于防止更高权限程序对 helper 做反向 Hook。

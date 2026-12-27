@@ -13,6 +13,7 @@ public partial class OverlaySettingsPage : SettingsPageBase
 {
     private readonly DispatcherTimer _timer;
     private bool _ready;
+    private bool _serviceBusy;
 
     public OverlaySettingsPage()
     {
@@ -49,8 +50,8 @@ public partial class OverlaySettingsPage : SettingsPageBase
             return;
         }
 
-       Plugin.Settings.HideLockScreen = hide;
-       Plugin.SaveSettings();
+        Plugin.Settings.HideLockScreen = hide;
+        Plugin.SaveSettings();
     }
 
     private void RefreshButton_OnClick(object? sender, RoutedEventArgs e)
@@ -61,26 +62,44 @@ public partial class OverlaySettingsPage : SettingsPageBase
 
     private void RefreshStatus()
     {
-        if (StatusText is null)
+        if (StatusHeadline is null)
         {
             return;
         }
 
         if (!OperatingSystem.IsWindows())
         {
-            StatusText.Text = "当前平台不是 Windows，覆盖功能不会生效。";
+            StatusHeadline.Text = "当前平台不受支持";
+            StatusDetail.Text = "此插件只在 Windows 上运行。";
             return;
         }
 
         var overlay = Plugin.Overlay;
-        var handle = MainWindowBridge.GetHandle();
 
-        StatusText.Text = string.Join(Environment.NewLine,
-            $"希沃锁屏窗口：{(overlay?.LockScreenPresent == true ? "已检测到" : "未检测到")}",
-            $"覆盖模式：{(overlay?.IsActive == true ? "运行中" : "未激活")}",
-            $"主界面置顶：{(NativeMethods.IsTopmost(handle) ? "是" : "否")}",
-            $"helper 连接：{(overlay?.HelperConnected == true ? "已连接" : "未连接")}",
-            $"内部兜底：{(overlay?.FallbackActive == true ? "运行中（插件内 7ms 主窗口置顶）" : "未启用")}");
+        var lockPresent = overlay?.LockScreenPresent == true;
+        var active = overlay?.IsActive == true;
+        var helperConnected = overlay?.HelperConnected == true;
+        var nativeHealthy = overlay?.NativeHealthy == true;
+        var fallbackActive = overlay?.FallbackActive == true;
+
+        StatusHeadline.Text = nativeHealthy
+            ? "原生链路已接管"
+            : fallbackActive
+                ? "插件兜底保护中"
+                : active
+                    ? "正在初始化原生链路"
+                    : "等待希沃锁屏";
+        StatusDetail.Text = nativeHealthy
+            ? "helper、注入和 DLL Hook 均已就绪。"
+            : fallbackActive
+                ? "原生链路尚未就绪，插件正在保护 ClassIsland 主窗口。"
+                : "检测到锁屏后会自动启动覆盖链路。";
+
+        LockWindowStateText.Text = lockPresent ? "已检测到" : "未检测到";
+        OverlayStateText.Text = active ? "运行中" : "未激活";
+        HelperStateText.Text = helperConnected ? "已连接" : "未连接";
+        NativeStateText.Text = nativeHealthy ? "Hook 已就绪" : active ? "等待 Hook" : "未启动";
+        FallbackStateText.Text = fallbackActive ? "运行中（7ms）" : "未启用";
     }
 
     private void RefreshDiagnostics()
@@ -112,43 +131,76 @@ public partial class OverlaySettingsPage : SettingsPageBase
 
     private async void InstallButton_OnClick(object? sender, RoutedEventArgs e)
     {
-        if (HelperText is null)
+        if (HelperText is null || _serviceBusy)
         {
             return;
         }
 
+        SetServiceBusy(true);
         HelperText.Text = "正在安装，请在 UAC 弹窗里确认…";
 
-        var (ok, message) = await Task.Run(HelperInstaller.Install);
-        HelperText.Text = message;
-        RefreshStatus();
-        RefreshDiagnostics();
+        try
+        {
+            var (_, message) = await Task.Run(HelperInstaller.Install);
+            HelperText.Text = message;
+            RefreshStatus();
+            RefreshDiagnostics();
+        }
+        finally
+        {
+            SetServiceBusy(false);
+        }
     }
 
     private async void StartButton_OnClick(object? sender, RoutedEventArgs e)
     {
-        if (HelperText is null)
+        if (HelperText is null || _serviceBusy)
         {
             return;
         }
 
-        var (_, message) = await Task.Run(HelperInstaller.StartTask);
-        HelperText.Text = message;
-        RefreshStatus();
-        RefreshDiagnostics();
+        SetServiceBusy(true);
+        HelperText.Text = "正在启动 helper…";
+        try
+        {
+            var (_, message) = await Task.Run(HelperInstaller.StartTask);
+            HelperText.Text = message;
+            RefreshStatus();
+            RefreshDiagnostics();
+        }
+        finally
+        {
+            SetServiceBusy(false);
+        }
     }
 
     private async void UninstallButton_OnClick(object? sender, RoutedEventArgs e)
     {
-        if (HelperText is null)
+        if (HelperText is null || _serviceBusy)
         {
             return;
         }
 
+        SetServiceBusy(true);
         HelperText.Text = "正在卸载…";
 
-        var (_, message) = await Task.Run(HelperInstaller.Uninstall);
-        HelperText.Text = message;
-        RefreshDiagnostics();
+        try
+        {
+            var (_, message) = await Task.Run(HelperInstaller.Uninstall);
+            HelperText.Text = message;
+            RefreshDiagnostics();
+        }
+        finally
+        {
+            SetServiceBusy(false);
+        }
+    }
+
+    private void SetServiceBusy(bool busy)
+    {
+        _serviceBusy = busy;
+        InstallButton.IsEnabled = !busy;
+        StartButton.IsEnabled = !busy;
+        UninstallButton.IsEnabled = !busy;
     }
 }

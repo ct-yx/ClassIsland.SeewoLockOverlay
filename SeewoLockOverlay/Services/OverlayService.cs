@@ -37,6 +37,8 @@ internal sealed class OverlayService : IDisposable
 
     public bool HelperConnected => _helperConnected;
 
+    public bool NativeHealthy => _nativeHealthy;
+
     public bool FallbackActive => _fallbackActive;
 
     public event EventHandler? StateChanged;
